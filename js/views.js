@@ -1,0 +1,762 @@
+// Pages : accueil, programme, progrès, nutrition, coach caméra, réglages.
+import { store, save, api, saveFile, defaults } from './store.js';
+import { CLOUD, WEB, NOSERVER, CAN_CAM, LOCAL_URL, CLOUD_URL, WEB_URL } from './env.js';
+import { EXERCICES, PATTERNS, EQUIPEMENT, ZONES, byId } from './exercises.js';
+import {
+  computeBody, programWeek, phaseFor, nextSessionDate, nextSessionKey, TEMPLATES, weekStats, streakWeeks, badges,
+  ctxFrom, ladder, currentExercise, available, dateStr, parseDate, mondayOf, addDays, isoDay, JOURS, JOURS_COURT, buildSession,
+} from './program.js';
+import { CameraCoach, ANALYZERS } from './pose.js';
+import { say, setVoiceEnabled } from './coach.js';
+import { icon, ring } from './icons.js';
+import { rankCard, rankBadge, rankInfo, updateRank, rankById, RANKS } from './rank.js';
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fr = (n, dec = 0) => (n == null || isNaN(n) ? '—' : Number(n).toLocaleString('fr-FR', { maximumFractionDigits: dec, minimumFractionDigits: dec }));
+const fmtDate = (s) => parseDate(s).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+
+export function modal(html) {
+  const m = document.createElement('div');
+  m.className = 'modal';
+  m.innerHTML = `<div class="modal-box"><button class="modal-x" aria-label="Fermer">${icon('x', 16)}</button>${html}</div>`;
+  document.body.appendChild(m);
+  const close = () => m.remove();
+  m.addEventListener('click', (e) => { if (e.target === m || e.target.classList.contains('modal-x')) close(); });
+  document.addEventListener('keydown', function k(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', k); } });
+  return { el: m, close };
+}
+
+/** Remplace confirm() (bloqué dans les pages Claude) par une fenêtre de l'app. */
+export function ask(message, { ok = 'Confirmer', cancel = 'Annuler', danger = false } = {}) {
+  return new Promise((resolve) => {
+    const { el, close } = modal(`<h3 style="margin-top:4px">${esc(message)}</h3>
+      <div class="row end"><button class="btn ghost" data-a="no">${esc(cancel)}</button><button class="btn ${danger ? 'danger' : 'primary'}" data-a="yes">${esc(ok)}</button></div>`);
+    let done = false;
+    const end = (v) => { if (done) return; done = true; close(); resolve(v); };
+    el.querySelector('[data-a="yes"]').onclick = () => end(true);
+    el.querySelector('[data-a="no"]').onclick = () => end(false);
+    new MutationObserver((_, o) => { if (!el.isConnected) { o.disconnect(); end(false); } }).observe(document.body, { childList: true });
+  });
+}
+export function toast(t) {
+  if (!t) return;
+  const n = document.createElement('div'); n.className = 'toast'; n.textContent = t;
+  document.body.appendChild(n); setTimeout(() => n.remove(), 2800);
+}
+/** Remplace toutes les données par celles d'un export (fichier ou texte collé). */
+async function replaceAll(j) {
+  if (!j || !j.version) throw new Error('format');
+  const { rev, ...rest } = j;
+  store.data = { ...defaults(), ...rest };
+  await save(true, { force: true });
+  window.dispatchEvent(new CustomEvent('coach:reload'));
+}
+/** Fenêtre d'import : coller les données copiées depuis l'app du Mac, ou choisir un fichier. */
+export function importDialog(after) {
+  const { el, close } = modal(`<h2>Importer mes données</h2>
+    <ol class="list small">
+      <li>Sur ton Mac, ouvre l’app <b>Coach Sportif</b> → <b>Réglages</b> → <b>Copier mes données</b>.</li>
+      <li>Colle-les ici, puis <b>Importer</b>. Sur iPhone, le copier-coller passe du Mac au téléphone si Handoff est activé (même compte Apple).</li>
+    </ol>
+    <p class="hint">Autre façon : sur le Mac, <b>Exporter</b>, envoie le fichier sur ton téléphone par AirDrop (il va dans Fichiers), puis <b>Choisir un fichier</b> ici.</p>
+    <textarea id="paste" rows="6" placeholder="Colle ici tes données…" style="width:100%;font-size:13px"></textarea>
+    <div class="err" id="perr"></div>
+    <div class="row between" style="margin-top:6px"><label class="btn sm ghost">Choisir un fichier<input type="file" accept="application/json,.json" hidden id="pfile"></label>
+    <button class="btn primary" data-a="go">Importer</button></div>`);
+  const run = async (text) => {
+    try {
+      const j = JSON.parse(text);
+      if (store.data.profile && !(await ask('Remplacer toutes tes données actuelles par celles-ci ?', { ok: 'Remplacer', danger: true }))) return;
+      close(); await replaceAll(j); toast('Données importées ✓'); after?.();
+    } catch (e) { el.querySelector('#perr').textContent = 'Ce n’est pas un export Coach Sportif valide.'; }
+  };
+  el.querySelector('[data-a="go"]').onclick = () => run(el.querySelector('#paste').value.trim());
+  el.querySelector('#pfile').onchange = async (e) => { const f = e.target.files[0]; if (f) run(await f.text()); };
+}
+/** Calendrier .ics (rappels sur le téléphone, même Mac éteint). */
+function icsText(d) {
+  const s = d.settings, [hh, mm] = s.time.split(':').map(Number);
+  const codes = ['', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+  const now = new Date();
+  let first = null;
+  for (let i = 0; i < 8 && !first; i++) { const day = addDays(now, i); if (s.days.includes(isoDay(day))) { first = new Date(day); first.setHours(hh, mm, 0, 0); } }
+  first = first || now;
+  const p = (n) => String(n).padStart(2, '0');
+  const local = (x) => `${x.getFullYear()}${p(x.getMonth() + 1)}${p(x.getDate())}T${p(x.getHours())}${p(x.getMinutes())}00`;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const rb = +s.remindBefore || 15;
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Coach Sportif//FR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
+    `UID:coach-sportif-${stamp}@coach`, `DTSTAMP:${stamp}`, `DTSTART:${local(first)}`, `DURATION:PT${+s.duration}M`,
+    `RRULE:FREQ=WEEKLY;BYDAY=${[...s.days].sort().map((x) => codes[x]).join(',')}`,
+    'SUMMARY:Séance Coach Sportif', `DESCRIPTION:Ouvre Coach Sportif : ${CLOUD ? CLOUD_URL : WEB ? location.href.split('#')[0] : 'app du Mac'}. Pense à ta bouteille d’eau.`,
+    'BEGIN:VALARM', `TRIGGER:-PT${rb}M`, 'ACTION:DISPLAY', `DESCRIPTION:Séance dans ${rb} min`, 'END:VALARM',
+    'BEGIN:VALARM', 'TRIGGER:PT0M', 'ACTION:DISPLAY', 'DESCRIPTION:C’est l’heure de ta séance !', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR'].join('\r\n') + '\r\n';
+}
+
+export function exerciseModal(id) {
+  const ex = byId[id];
+  const { el, close } = modal(`
+    <div class="eyebrow">${PATTERNS[ex.pattern]} · niveau ${ex.lvl}</div>
+    <h2>${esc(ex.nom)}</h2>
+    <p class="muted">${esc(ex.muscles)} · ${ex.type === 'hold' ? `${ex.range[0]}–${ex.range[1]} s` : `${ex.range[0]}–${ex.range[1]} reps`}${ex.side ? ' par côté' : ''} · tempo ${ex.tempo}</p>
+    <h4>Comment faire</h4><ol>${ex.how.map((h) => `<li>${esc(h)}</li>`).join('')}</ol>
+    <h4>Points clés</h4><ul>${ex.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+    <h4>Erreurs fréquentes</h4><ul>${ex.erreurs.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+    ${ex.charge ? `<h4>Charge maison</h4><p>${esc(ex.charge)}</p>` : ''}
+    ${(ex.needs || []).length ? `<p class="muted">Matériel : ${ex.needs.map((r) => r.split('|').map((id) => EQUIPEMENT.find((e) => e.id === id)?.nom).join(' ou ')).join(' + ')}</p>` : '<p class="muted">Aucun matériel.</p>'}
+    <div class="row">
+      <a class="btn" href="https://www.youtube.com/results?search_query=${encodeURIComponent(ex.demo)}" target="_blank" rel="noopener">▶︎ Démo vidéo</a>
+      ${ex.cam && CAN_CAM ? `<a class="btn primary" href="#camera?ex=${ex.id}" data-close>📷 M’entraîner avec la caméra</a>` : ''}
+    </div>`);
+  el.querySelector('[data-close]')?.addEventListener('click', close);
+}
+
+// ───────────── Graphiques SVG simples ─────────────
+function lineChart(points, { unit = '', h = 160, color = 'var(--accent)' } = {}) {
+  if (points.length < 2) return `<div class="empty">Ajoute au moins 2 mesures pour voir la courbe.</div>`;
+  const w = 560, pad = 30;
+  const ys = points.map((p) => p.y), min = Math.min(...ys), max = Math.max(...ys);
+  const span = max - min || 1;
+  const X = (i) => pad + (i * (w - pad * 2)) / (points.length - 1);
+  const Y = (v) => h - pad - ((v - min) / span) * (h - pad * 2);
+  const path = points.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 ${w} ${h}" class="chart">
+    <path d="${path}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    ${points.map((p, i) => `<circle cx="${X(i)}" cy="${Y(p.y)}" r="4" fill="${color}"><title>${p.label} : ${fr(p.y, 1)} ${unit}</title></circle>`).join('')}
+    <text x="${pad}" y="14" class="ax">${fr(max, 1)} ${unit}</text><text x="${pad}" y="${h - 6}" class="ax">${fr(min, 1)} ${unit}</text>
+    <text x="${w - pad}" y="${h - 6}" class="ax" text-anchor="end">${points[points.length - 1].label}</text></svg>`;
+}
+function barChart(bars, { h = 150 } = {}) {
+  const w = 560, pad = 24, max = Math.max(1, ...bars.map((b) => b.y));
+  const bw = (w - pad * 2) / bars.length;
+  return `<svg viewBox="0 0 ${w} ${h}" class="chart">${bars.map((b, i) => {
+    const bh = (b.y / max) * (h - pad * 2);
+    return `<rect x="${pad + i * bw + 3}" y="${h - pad - bh}" width="${bw - 6}" height="${bh}" rx="4" fill="${b.cur ? 'var(--accent)' : 'var(--accent-dim)'}"><title>${b.label} : ${b.y}</title></rect>
+      <text x="${pad + i * bw + bw / 2}" y="${h - 8}" text-anchor="middle" class="ax">${b.label}</text>`;
+  }).join('')}</svg>`;
+}
+
+const TIPS = [
+  '🥩 Mets une source de protéines à chaque repas : œufs, skyr, poulet, thon, lentilles, tofu.',
+  '😴 Le muscle se construit pendant le sommeil : vise 7–9 h, téléphone loin du lit.',
+  '🚶 Les pas comptent énormément pour la perte de gras : marche pendant tes appels.',
+  '📈 Le secret : +1 répétition par rapport à la dernière fois. Petit à petit, énorme à la fin.',
+  '🐢 Descendre lentement (3 s) rend un exercice sans matériel deux fois plus efficace.',
+  '💧 Garde une bouteille d’eau sur ton bureau : ce que tu vois, tu le bois.',
+  '🎯 Si tu n’as pas envie : promets-toi juste l’échauffement. 9 fois sur 10 tu feras toute la séance.',
+  '📸 Prends une photo de face/profil toutes les 4 semaines : le miroir ment, les photos non.',
+  '🧂 Courbatures ? Normal les 2 premières semaines. Bouge doucement, elles passent plus vite.',
+  '🍌 Pas faim avant la séance ? Une banane ou un yaourt 30–60 min avant suffit.',
+  '🧠 La régularité bat l’intensité : 3 séances moyennes > 1 séance parfaite.',
+  '🎒 Ton sac à dos est ta salle de sport : chaque bouteille ajoutée = +0,5 à 1,5 kg.',
+];
+
+// ───────────── Accueil ─────────────
+export function dashboard(root) {
+  const d = store.data, p = d.profile, b = computeBody(p);
+  const pw = programWeek(d);
+  const nx = nextSessionDate(d);
+  const key = nextSessionKey(d);
+  const tpl = TEMPLATES[key];
+  const ws = weekStats(d);
+  const streak = streakWeeks(d);
+  const today = dateStr();
+  const doneToday = d.logs.some((l) => l.date === today);
+  const isTrainDay = d.settings.days.includes(isoDay(new Date()));
+  const waterTarget = (b.eau || 2000) + (isTrainDay ? 500 : 0);
+  const water = d.water[today] || 0;
+  const active = d.meta?.active;
+  const sess = buildSession(d, { key });
+  const dayLabel = (dt) => {
+    if (!dt) return '—';
+    const diff = Math.round((mondayOf(dt) - mondayOf(new Date())) / 864e5) + isoDay(dt) - isoDay(new Date());
+    const h = `${String(dt.getHours()).padStart(2, '0')}h${String(dt.getMinutes()).padStart(2, '0')}`;
+    return diff === 0 ? `Aujourd’hui à ${h}` : diff === 1 ? `Demain à ${h}` : `${JOURS[isoDay(dt)]} à ${h}`;
+  };
+  const mon = mondayOf(new Date());
+  const weekDots = [1, 2, 3, 4, 5, 6, 7].map((k) => {
+    const day = addDays(mon, k - 1), ds = dateStr(day);
+    const planned = d.settings.days.includes(k);
+    const done = d.logs.some((l) => l.date === ds && l.complete !== false);
+    const past = ds < today && ds >= (d.program.startDate || today);
+    const cls = done ? 'done' : planned ? (past ? 'miss' : 'plan') : 'off';
+    return `<div class="wd ${cls} ${ds === today ? 'today' : ''}"><small>${JOURS_COURT[k]}</small><span>${done ? '✓' : planned ? (past ? '✕' : '') : ''}</span></div>`;
+  }).join('');
+  const ctx = ctxFrom(d);
+  const tip = TIPS[Math.floor(Date.now() / 864e5) % TIPS.length];
+  const bs = badges(d);
+
+  const doneN = d.logs.filter((l) => l.complete !== false).length;
+  const rc = updateRank(d, 'mise à jour');
+  if (rc) save();
+  const ri = rankInfo(d);
+  const dateTxt = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+  root.innerHTML = `
+    <div class="page">
+      <div class="hello">
+        <div><div class="date">${dateTxt}</div><h1>Salut ${esc(p.prenom)} 👋</h1>
+        <p class="muted">Semaine ${pw.week} · Cycle ${pw.cycle} · <b>${pw.phase.nom}</b></p></div>
+        <a href="#progres" title="Rang ${ri.cur.id} · ${ri.cur.nom} — ${ri.score} pts">${rankBadge(ri.cur.id, 54)}</a>
+      </div>
+      ${p.pourquoi ? `<div class="why" style="margin:-6px 0 18px">« ${esc(p.pourquoi)} »<small>ton pourquoi</small></div>` : ''}
+      <div class="tiles">
+        ${CAN_CAM ? `<a class="tile" href="#camera"><span class="ic blue">${icon('camera', 20)}</span>Coach caméra<small>Corrige ta technique</small></a>` : `<a class="tile" href="#progres"><span class="ic blue">${icon('trophy', 20)}</span>Mon rang<small>Progrès, badges</small></a>`}
+        <a class="tile" href="#programme"><span class="ic mint">${icon('calendar', 20)}</span>Programme<small>Tes 12 semaines</small></a>
+        <a class="tile" href="#nutrition"><span class="ic sun">${icon('leaf', 20)}</span>Nutrition<small>Repas, sommeil</small></a>
+      </div>
+      <div class="grid">
+        <div class="card hero">
+          ${active ? `<div class="eyebrow">${icon('pause', 14)} Séance en cours</div><h2>${esc(active.session.titre)} — à reprendre</h2>
+            <p class="muted">Tu t’étais arrêté·e à l’étape ${active.idx + 1} / ${active.session.steps.length}.</p>
+            <div class="row"><a class="btn white big" href="#seance">${icon('play', 18)} Reprendre</a><button class="btn ghost" data-act="drop">Abandonner</button></div>`
+          : doneToday ? `<div class="eyebrow">${icon('check', 14)} Séance du jour faite</div><h2>Bien joué ! Récupère bien.</h2>
+            <p class="muted">Prochaine : <b>${tpl.titre}</b> · ${dayLabel(nx)}</p>
+            <div class="row"><a class="btn white" href="#progres">${icon('chart', 18)} Voir mes progrès</a></div>`
+          : `<div class="eyebrow">${icon('clock', 14)} Prochaine séance · ${dayLabel(nx)}</div>
+            <h2>${tpl.titre} <span class="muted">— ${tpl.sous}</span></h2>
+            <p class="muted">~${sess.est} min · ${sess.exercises.length} exercices · zéro saut · pauses eau incluses</p>
+            <div class="chips">${sess.exercises.map((e) => `<span class="tag" data-ex="${e.id}">${esc(byId[e.id].nom)}</span>`).join('')}</div>
+            <div class="row"><a class="btn white big" href="#seance">${icon('play', 18)} Commencer la séance</a></div>`}
+          ${pw.phase.tests ? '<div class="alert soft">🧪 Semaine de tests : refais tes tests (pompes, squats, planche) dans l’onglet Progrès.</div>' : ''}
+        </div>
+        ${rankCard(d, { compact: true })}
+        <div class="card">
+          <h3>${icon('calendar', 18)} Cette semaine</h3>
+          <div class="ringcard">
+            ${ring(ws.planned ? ws.done / ws.planned : 0, { size: 92, inner: `<div><b>${ws.done}/${ws.planned}</b><small>séances</small></div>` })}
+            <div class="info kpis" style="margin:0;grid-template-columns:1fr">
+              <div><b>${streak} 🔥</b><small>semaine${streak > 1 ? 's' : ''} parfaite${streak > 1 ? 's' : ''} d’affilée</small></div>
+              <div><b>${doneN}</b><small>séances au total</small></div>
+            </div>
+          </div>
+          <div class="week">${weekDots}</div>
+        </div>
+        <div class="card water-card">
+          <h3>${icon('drop', 18)} Eau aujourd’hui</h3>
+          <div class="ringcard">
+            ${ring(water / waterTarget, { size: 92, grad: 'gWater', inner: `<div><b>${fr(water / 1000, 1)}</b><small>/ ${fr(waterTarget / 1000, 1)} L</small></div>` })}
+            <div class="info">
+              <p class="muted small" style="margin:0 0 10px">${water >= waterTarget ? 'Objectif atteint, bravo ! 🎉' : `Encore ${fr((waterTarget - water) / 1000, 2)} L, soit environ ${Math.ceil((waterTarget - water) / 250)} verres.`}</p>
+              <div class="row" style="margin:0"><button class="btn water sm" data-w="250">${icon('plus', 14)} 1 verre</button><button class="btn sm" data-w="500">+ 50 cl</button><button class="btn sm ghost" data-w="-250">${icon('minus', 14)}</button></div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>${icon('target', 18)} Tes objectifs quotidiens</h3>
+          <div class="kpis four">
+            <div>${icon('flame', 18)}<b>${fr(b.calories)}</b><small>kcal</small></div>
+            <div>${icon('bolt', 18)}<b>${fr(b.proteines)} g</b><small>protéines</small></div>
+            <div>${icon('steps', 18)}<b>${fr(b.pas)}</b><small>pas</small></div>
+            <div>${icon('moon', 18)}<b>${b.sommeil}</b><small>sommeil</small></div>
+          </div>
+          <p class="tip">${tip}</p>
+        </div>
+        <div class="card">
+          <h3>${icon('dumbbell', 18)} Tes niveaux</h3>
+          <div class="levels">${Object.keys(PATTERNS).filter((pt) => ['squat', 'lunge', 'hinge', 'bridge', 'push', 'pull', 'press', 'coreA'].includes(pt)).map((pt) => {
+            const lad = ladder(pt, ctx); const cur = currentExercise(d, pt, ctx); const i = lad.findIndex((x) => x.id === cur?.id);
+            return `<div class="lvl" data-ex="${cur?.id}"><div class="row between"><span>${PATTERNS[pt]}</span><small class="muted">${i + 1}/${lad.length}</small></div>
+              <div class="bar thin"><div style="width:${((i + 1) / lad.length) * 100}%"></div></div><small class="muted">${esc(cur?.nom)}</small></div>`;
+          }).join('')}</div>
+        </div>
+        <div class="card">
+          <div class="row between"><h3>${icon('trophy', 18)} Badges</h3><span class="muted small">${bs.filter((x) => x.ok).length}/${bs.length}</span></div>
+          <div class="badges">${bs.map((x) => `<div class="badge ${x.ok ? 'ok' : ''}" title="${esc(x.desc)}"><span>${x.e}</span><small>${esc(x.nom)}</small></div>`).join('')}</div>
+        </div>
+      </div>
+    </div>`;
+  root.querySelectorAll('[data-w]').forEach((btn) => btn.onclick = () => {
+    d.water[today] = Math.max(0, (d.water[today] || 0) + +btn.dataset.w); save(); dashboard(root);
+  });
+  root.querySelectorAll('[data-ex]').forEach((el) => el.onclick = () => el.dataset.ex && exerciseModal(el.dataset.ex));
+  root.querySelector('[data-act="drop"]')?.addEventListener('click', () => {
+    ask('Abandonner la séance en cours sans l’enregistrer ?', { ok: 'Abandonner', danger: true }).then((y) => { if (y) { d.meta.active = null; save(true); dashboard(root); } });
+  });
+}
+
+// ───────────── Programme ─────────────
+export function programme(root) {
+  const d = store.data, ctx = ctxFrom(d), pw = programWeek(d);
+  const phases = Array.from({ length: 12 }, (_, i) => ({ w: i + 1, ...phaseFor(i + 1) }));
+  const sessHTML = (k) => {
+    const s = buildSession(d, { key: k });
+    return `<div class="card"><h3>${s.titre} <span class="muted">— ${s.sous}</span></h3><p class="muted">~${s.est} min</p>
+      <ol class="plan">${s.exercises.map((e) => { const ex = byId[e.id]; return `<li data-ex="${e.id}"><span><b class="slot">${e.slot}</b> ${esc(ex.nom)}</span><small>${e.sets} × ${ex.range[0]}–${ex.range[1]}${ex.type === 'hold' ? ' s' : ''}${ex.side ? ' /côté' : ''}</small></li>`; }).join('')}</ol></div>`;
+  };
+  const keys = d.settings.days.length >= 5 ? ['A', 'B', 'C'] : ['A', 'B'];
+  root.innerHTML = `
+    <div class="page">
+      <div class="eyebrow">${icon('calendar', 14)} Plan de 12 semaines</div>
+      <h1>Ton programme</h1>
+      <p class="muted">Full-body ${d.settings.days.length}×/semaine (${d.settings.days.map((x) => JOURS[x]).join(', ')}), ${d.settings.duration} min, 100 % silencieux, dans ta chambre.</p>
+      <div class="card">
+        <h3>Cycle de 12 semaines</h3>
+        <div class="timeline">${phases.map((ph) => `<div class="tw ph-${ph.id} ${ph.w === pw.weekInCycle ? 'cur' : ph.w < pw.weekInCycle ? 'past' : ''}" title="${esc(ph.note)}"><small>S${ph.w}</small><span>${ph.nom.split(' ')[0]}</span></div>`).join('')}</div>
+        <p><b>Cette semaine : ${pw.phase.nom}.</b> ${pw.phase.note}</p>
+      </div>
+      <div class="grid two">${keys.map(sessHTML).join('')}</div>
+      <div class="card">
+        <h3>Pourquoi ce plan te fait progresser vite</h3>
+        <ul class="list">
+          <li><b>Full-body 3×/semaine</b> : chaque muscle est stimulé 2–3 fois par semaine, la fréquence idéale pour un débutant.</li>
+          <li><b>Double progression</b> : tu ajoutes des répétitions jusqu’au haut de la fourchette, puis tu passes à une variante plus dure ou tu ajoutes une bouteille dans le sac. Le coach le fait pour toi.</li>
+          <li><b>Tempo lent (3 s en descente)</b> : sans haltères lourds, c’est le temps sous tension qui fait le travail.</li>
+          <li><b>Proche de l’échec, mais pas trop</b> : 2–3 répétitions en réserve au début, puis 0–1 en intensification.</li>
+          <li><b>Supersets antagonistes</b> (jambes + haut du corps, pousser + tirer) : séance courte sans perdre en qualité.</li>
+          <li><b>Semaines allégées</b> (S8 et S12) : pour récupérer, éviter la stagnation et mesurer tes progrès.</li>
+          <li><b>Zéro saut</b> : tout est silencieux, rien ne tape au sol.</li>
+        </ul>
+      </div>
+      <h2>Bibliothèque d’exercices</h2>
+      <p class="muted">Chaque famille est une échelle : ✅ passé · ▶︎ niveau actuel · 🔒 à venir · ⛔ indisponible (matériel/douleur). Clique pour les détails.</p>
+      <div class="grid two">${Object.entries(PATTERNS).map(([pt, nom]) => {
+        const cur = currentExercise(d, pt, ctx);
+        const all = EXERCICES.filter((e) => e.pattern === pt).sort((a, b) => a.lvl - b.lvl);
+        return `<div class="card"><h3>${nom}</h3><ul class="ladder">${all.map((e) => {
+          const av = available(e, ctx);
+          const st = !av ? '⛔' : e.id === cur?.id ? '▶︎' : e.lvl < (cur?.lvl || 1) ? '✅' : '🔒';
+          return `<li class="${e.id === cur?.id ? 'cur' : ''} ${av ? '' : 'na'}" data-ex="${e.id}"><span>${st}</span> ${esc(e.nom)} ${e.cam ? '<small title="Analyse caméra">📷</small>' : ''}</li>`;
+        }).join('')}</ul></div>`;
+      }).join('')}</div>
+    </div>`;
+  root.querySelectorAll('[data-ex]').forEach((el) => el.onclick = () => exerciseModal(el.dataset.ex));
+}
+
+// ───────────── Progrès ─────────────
+export function progres(root) {
+  const d = store.data;
+  const ms = [...(d.measurements || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const series = (k) => ms.filter((m) => m[k]).map((m) => ({ label: fmtDate(m.date), y: +m[k] }));
+  const mon = mondayOf(new Date());
+  const vol = Array.from({ length: 10 }, (_, i) => {
+    const m = addDays(mon, -7 * (9 - i));
+    const logs = d.logs.filter((l) => { const x = parseDate(l.date); return x >= m && x < addDays(m, 7); });
+    const reps = logs.reduce((a, l) => a + (l.exercises || []).reduce((b, e) => b + e.sets.reduce((c, s) => c + (byId[e.id]?.type === 'hold' ? 0 : (s.reps || 0)), 0), 0), 0);
+    return { label: `${m.getDate()}/${m.getMonth() + 1}`, y: reps, cur: i === 9 };
+  });
+  const first = ms[0], last = ms[ms.length - 1];
+  const delta = (k) => (first && last && first[k] && last[k] && first !== last ? last[k] - first[k] : null);
+  const tests = d.tests || [];
+  root.innerHTML = `
+    <div class="page">
+      <div class="eyebrow">${icon('chart', 14)} Suivi</div>
+      <h1>Tes progrès</h1>
+      <div class="grid two" style="margin:16px 0">
+        ${rankCard(d)}
+        <div class="card">
+          <h3>${icon('trophy', 18)} Historique de rang</h3>
+          <p class="muted small">Ton rang monte dès que tu passes le seuil. Il ne redescend que si tes résultats baissent nettement (séances manquées pendant des semaines), et d’un seul cran par semaine au maximum.</p>
+          <ul class="rank-hist">${[...(d.rank?.history || [])].reverse().slice(0, 8).map((h) => `<li>${rankBadge(h.rank, 34)}<div><b>${h.t === 'start' ? 'Classement de départ' : h.t === 'up' ? `Promotion : ${h.from} → ${h.rank}` : `Rétrogradé : ${h.from} → ${h.rank}`}</b><br><small class="muted">${fmtDate(h.date)} · ${h.score} pts · ${rankById[h.rank].nom}</small></div></li>`).join('') || '<li class="muted">Ton classement apparaîtra ici.</li>'}</ul>
+          <h4>Les seuils</h4>
+          <div class="small muted">${RANKS.map((r) => `<b>${r.id}</b> ${r.nom} ${r.min}`).join(' · ')}</div>
+        </div>
+      </div>
+      <div class="stats">
+        <div><b>${last?.poids ? `${fr(last.poids, 1)} kg` : '—'}</b><small>Poids ${delta('poids') != null ? `(${delta('poids') > 0 ? '+' : ''}${fr(delta('poids'), 1)})` : ''}</small></div>
+        <div><b>${last?.tourTaille ? `${fr(last.tourTaille, 1)} cm` : '—'}</b><small>Tour de taille ${delta('tourTaille') != null ? `(${delta('tourTaille') > 0 ? '+' : ''}${fr(delta('tourTaille'), 1)})` : ''}</small></div>
+        <div><b>${last?.tourBras ? `${fr(last.tourBras, 1)} cm` : '—'}</b><small>Tour de bras ${delta('tourBras') != null ? `(${delta('tourBras') > 0 ? '+' : ''}${fr(delta('tourBras'), 1)})` : ''}</small></div>
+        <div><b>${d.logs.filter((l) => l.complete !== false).length}</b><small>Séances</small></div>
+      </div>
+      <div class="grid two">
+        <div class="card"><h3>Poids</h3>${lineChart(series('poids'), { unit: 'kg' })}</div>
+        <div class="card"><h3>Tour de taille</h3>${lineChart(series('tourTaille'), { unit: 'cm', color: 'var(--accent2)' })}</div>
+        <div class="card"><h3>Répétitions par semaine</h3>${barChart(vol)}</div>
+        <div class="card">
+          <h3>Nouvelle mesure</h3>
+          <p class="hint">Pèse-toi le matin à jeun, 1×/semaine. Mesures tous les 15 jours.</p>
+          <form class="grid3 mform">
+            ${[['poids', 'Poids', 'kg'], ['tourTaille', 'Taille', 'cm'], ['tourHanches', 'Hanches', 'cm'], ['tourBras', 'Bras', 'cm'], ['tourCuisse', 'Cuisse', 'cm'], ['tourPoitrine', 'Poitrine', 'cm']].map(([k, l, u]) => `<label class="field"><span>${l}</span><div class="inunit"><input type="number" step="0.1" name="${k}"><em>${u}</em></div></label>`).join('')}
+            <button class="btn primary">Enregistrer</button>
+          </form>
+        </div>
+      </div>
+      <div class="card" id="tests">
+        <h3>Tests de niveau</h3>
+        <p class="muted">À refaire en semaine 8 et 12 (le coach te prévient). Fais-les avec la caméra pour un comptage honnête 😉</p>
+        <table class="tbl"><thead><tr><th>Date</th><th>Pompes</th><th>Squats</th><th>Planche</th></tr></thead><tbody>
+          ${tests.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.pompes} <small class="muted">${esc(t.pompesType || '')}</small></td><td>${t.squats}</td><td>${t.planche} s</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucun test pour l’instant.</td></tr>'}
+        </tbody></table>
+        <form class="grid4 tform">
+          <label class="field"><span>Type de pompes</span><select name="pompesType"><option value="mur">Mur</option><option value="inclinees">Inclinées</option><option value="genoux">Genoux</option><option value="classiques" selected>Classiques</option></select></label>
+          <label class="field"><span>Pompes max</span><input type="number" name="pompes" min="0"></label>
+          <label class="field"><span>Squats max</span><input type="number" name="squats" min="0"></label>
+          <label class="field"><span>Planche (s)</span><input type="number" name="planche" min="0"></label>
+          <button class="btn primary">Ajouter le test</button>
+        </form>
+      </div>
+      <div class="card">
+        <h3>Historique des séances</h3>
+        ${d.logs.length ? `<table class="tbl"><thead><tr><th>Date</th><th>Séance</th><th>Durée</th><th>Séries</th><th>Ressenti</th><th>Technique</th></tr></thead><tbody>
+          ${[...d.logs].reverse().map((l) => {
+            const ct = (l.exercises || []).reduce((a, e) => a + (e.cam?.total || 0), 0), cg = (l.exercises || []).reduce((a, e) => a + (e.cam?.good || 0), 0);
+            return `<tr data-log="${l.id}"><td>${fmtDate(l.date)}</td><td>${esc(l.titre)} ${l.complete === false ? '<small class="muted">(partielle)</small>' : ''}</td><td>${l.durationMin ?? '—'} min</td><td>${(l.exercises || []).reduce((a, e) => a + e.sets.length, 0)}</td><td>${['', '😫', '😕', '🙂', '😃', '🤩'][l.feeling] || ''}</td><td>${ct ? `${Math.round((cg / ct) * 100)} %` : '—'}</td></tr>`;
+          }).join('')}</tbody></table>` : '<div class="empty">Ta première séance apparaîtra ici.</div>'}
+      </div>
+      ${(d.history || []).length ? `<div class="card"><h3>Montées de niveau</h3><ul class="list">${[...d.history].reverse().slice(0, 30).map((h) => `<li class="lv-${h.t}"><small class="muted">${fmtDate(h.date)}</small> ${esc(h.txt)}</li>`).join('')}</ul></div>` : ''}
+    </div>`;
+  root.querySelector('.mform').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target); const m = { date: dateStr() };
+    let any = false;
+    for (const [k, v] of fd.entries()) if (v !== '') { m[k] = +v; any = true; }
+    if (!any) return;
+    d.measurements = (d.measurements || []).filter((x) => x.date !== m.date || Object.keys(m).some((k) => k !== 'date' && x[k] == null));
+    d.measurements.push(m);
+    if (m.poids) d.profile.poids = m.poids;
+    if (m.tourTaille) d.profile.tourTaille = m.tourTaille;
+    save(); progres(root);
+  };
+  root.querySelector('.tform').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    d.tests = [...(d.tests || []), { date: dateStr(), pompesType: fd.get('pompesType'), pompes: +fd.get('pompes') || 0, squats: +fd.get('squats') || 0, planche: +fd.get('planche') || 0 }];
+    const rc = updateRank(d, 'test');
+    save(); progres(root);
+    if (rc?.dir === 'up') modal(`<div class="rank-up">${rankBadge(rc.to, 96)}<h2>Rang ${rc.to} débloqué !</h2><p class="muted">Tes nouveaux tests te font passer de ${rc.from} à ${rc.to} — ${rankById[rc.to].nom}.</p></div>`);
+  };
+  root.querySelectorAll('[data-log]').forEach((tr) => tr.onclick = () => {
+    const l = d.logs.find((x) => x.id === tr.dataset.log);
+    modal(`<h2>${esc(l.titre)} — ${fmtDate(l.date)}</h2><p class="muted">Semaine ${l.week} · ${esc(l.phase)} · ${l.durationMin} min · ${l.water_ml} ml d’eau</p>
+      <table class="tbl">${(l.exercises || []).map((e) => `<tr><td><b>${e.slot}</b> ${esc(byId[e.id]?.nom)}</td><td>${e.sets.map((s) => (byId[e.id]?.type === 'hold' ? `${s.secs}s` : s.reps)).join(' · ')}</td><td>${e.cam?.total ? `🎥 ${Math.round((e.cam.good / e.cam.total) * 100)} %` : ''}</td></tr>`).join('')}</table>
+      ${l.notes ? `<p>📝 ${esc(l.notes)}</p>` : ''}${(l.levelMsgs || []).map((m) => `<p>${esc(m.txt)}</p>`).join('')}`);
+  });
+}
+
+// ───────────── Nutrition & récup ─────────────
+export function nutrition(root) {
+  const d = store.data, p = d.profile, b = computeBody(p);
+  const obj = { perte: 'perdre du gras', muscle: 'prendre du muscle', recompo: 'te recomposer', forme: 'être en forme' }[p.objectif] || '';
+  const perMeal = Math.round((b.proteines || 100) / Math.max(3, p.repas || 3));
+  root.innerHTML = `
+    <div class="page">
+      <div class="eyebrow">${icon('leaf', 14)} Hors séance</div>
+      <h1>Nutrition & récupération</h1>
+      <p class="muted">L’entraînement donne le signal, l’alimentation et le sommeil construisent le résultat. Repères pour ${obj} (estimations, pas un avis médical).</p>
+      <div class="stats">
+        <div><b>${fr(b.calories)} kcal</b><small>par jour (${p.objectif === 'perte' ? 'déficit ~20 %' : p.objectif === 'muscle' ? 'léger surplus' : 'maintien'})</small></div>
+        <div><b>${fr(b.proteines)} g</b><small>protéines / jour ≈ ${perMeal} g par repas</small></div>
+        <div><b>${fr(b.eau / 1000, 1)} L</b><small>eau / jour (+0,5 L les jours de séance)</small></div>
+        <div><b>${fr(b.pas)}</b><small>pas / jour (+1 000 toutes les 2 semaines)</small></div>
+        <div><b>${b.sommeil}</b><small>de sommeil</small></div>
+        <div><b>${fr(b.bmr)} kcal</b><small>métabolisme de base</small></div>
+      </div>
+      <div class="grid two">
+        <div class="card"><h3>🥩 Atteindre tes ${fr(b.proteines)} g de protéines</h3>
+          <table class="tbl"><tbody>
+            <tr><td>3 œufs</td><td>≈ 18 g</td></tr><tr><td>Skyr / fromage blanc 0 % (200 g)</td><td>≈ 20 g</td></tr>
+            <tr><td>Blanc de poulet / dinde (150 g)</td><td>≈ 35 g</td></tr><tr><td>Boîte de thon (140 g égoutté)</td><td>≈ 30 g</td></tr>
+            <tr><td>Steak haché 5 % (125 g)</td><td>≈ 26 g</td></tr><tr><td>Lentilles / pois chiches cuits (250 g)</td><td>≈ 20 g</td></tr>
+            <tr><td>Tofu (150 g)</td><td>≈ 20 g</td></tr><tr><td>Lait (250 ml)</td><td>≈ 8 g</td></tr><tr><td>Whey (1 dose 30 g, facultatif)</td><td>≈ 24 g</td></tr>
+          </tbody></table></div>
+        <div class="card"><h3>🍽️ Les règles simples</h3><ul class="list">
+          <li>Une <b>source de protéines à chaque repas</b> (la paume de ta main, 1 à 2 fois).</li>
+          <li><b>La moitié de l’assiette en légumes</b> : volume, fibres, satiété.</li>
+          <li>Féculents <b>autour des séances</b> : riz, pâtes, pommes de terre, pain complet.</li>
+          <li><b>Boissons sucrées → eau</b> : la modification la plus rentable.</li>
+          <li>${p.objectif === 'perte' ? 'Vise <b>−0,5 à −1 % de ton poids par semaine</b>. Plus vite = perte de muscle.' : p.objectif === 'muscle' ? 'Vise <b>+0,25 à +0,5 kg par mois</b>. Plus = surtout du gras.' : 'Surveille le <b>tour de taille</b> : s’il baisse et que tes perfs montent, tout va bien.'}</li>
+          <li>Après la séance : un repas avec protéines dans les 2 h (pas besoin de shaker).</li></ul></div>
+        <div class="card"><h3>💧 Hydratation</h3><ul class="list">
+          <li>Objectif : <b>${fr(b.eau / 1000, 1)} L par jour</b>, réparti du réveil à 20 h.</li>
+          <li>Un grand verre au réveil, un à chaque repas, et les <b>pauses eau</b> pendant la séance.</li>
+          <li>Repère : urine jaune clair = bien hydraté.</li>
+          <li>Les rappels d’eau dans la journée s’activent dans Réglages.</li></ul></div>
+        <div class="card"><h3>😴 Récupération</h3><ul class="list">
+          <li><b>${b.sommeil} de sommeil</b> : c’est la nuit que tu construis du muscle.</li>
+          <li>Écrans coupés 30 min avant de dormir, chambre fraîche et sombre.</li>
+          <li>Les jours sans séance : marche, étirements légers. Le repos fait partie du plan.</li>
+          ${p.stress >= 4 ? '<li>Ton stress est élevé : 5 min de respiration lente (inspire 4 s, expire 6 s) le soir aident vraiment.</li>' : ''}
+          ${p.tabac === 'oui' ? '<li>Le tabac freine la récupération et le cardio : chaque cigarette en moins se sent à l’entraînement.</li>' : ''}</ul></div>
+      </div>
+    </div>`;
+}
+
+// ───────────── Coach caméra (mode libre) ─────────────
+let freeCam = null;
+let camSumTimer = null;
+export function leaveCamera() { clearInterval(camSumTimer); if (freeCam) { freeCam.stop(); } }
+export function cameraPage(root, query = {}) {
+  const d = store.data;
+  const list = EXERCICES.filter((e) => e.cam);
+  let exId = query.ex && byId[query.ex]?.cam ? query.ex : list[0].id;
+  root.innerHTML = `
+    <div class="page">
+      <div class="eyebrow">${icon('sparkle', 14)} Analyse en direct</div>
+      <h1>Coach caméra</h1>
+      <p class="muted">Choisis un exercice, pose ton ${onMac ? 'Mac' : 'téléphone'} à 2–3 m, et fais tes répétitions : le coach compte, juge chaque rep et te corrige à voix haute. Tout est analysé <b>sur l’appareil</b>, aucune image n’est envoyée.</p>
+      <div class="cam-page">
+        <div class="cam-side card">
+          <label class="field"><span>Exercice</span><select id="ex">${Object.entries(PATTERNS).map(([pt, nom]) => {
+            const items = list.filter((e) => e.pattern === pt);
+            return items.length ? `<optgroup label="${nom}">${items.map((e) => `<option value="${e.id}" ${e.id === exId ? 'selected' : ''}>${esc(e.nom)}</option>`).join('')}</optgroup>` : '';
+          }).join('')}</select></label>
+          <div id="exinfo"></div>
+          <label class="field"><span>Exigence</span><select id="tol">${[['strict', 'Stricte'], ['normal', 'Normale'], ['tolerant', 'Tolérante (caméra mal placée)']].map(([v, l]) => `<option value="${v}" ${d.settings.tolerance === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <div class="row"><button class="btn primary" id="go">▶︎ Démarrer la caméra</button><button class="btn" id="rst">↺ Nouvelle série</button></div>
+          <div id="sum"></div>
+          <div id="securebox"></div>
+        </div>
+        <div class="cam-main"></div>
+      </div>
+    </div>`;
+  freeCam = freeCam || new CameraCoach({ quality: d.settings.camQuality, tolerance: d.settings.tolerance, voice: d.settings.voice });
+  freeCam.voice = d.settings.voice;
+  freeCam.tolerance = d.settings.tolerance;
+  freeCam.paused = false;
+  freeCam.attach(root.querySelector('.cam-main'));
+  const info = () => {
+    const ex = byId[exId];
+    root.querySelector('#exinfo').innerHTML = `<p class="hint">📍 ${esc(camTip(ex.cam.tip))}</p><ul class="cues">${ex.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`;
+  };
+  const showSum = () => {
+    const s = freeCam.summary();
+    root.querySelector('#sum').innerHTML = s.total || s.holdGood ? `<div class="card-in"><b>${byId[exId].type === 'hold' ? `${s.holdGood} s en bonne position` : `${s.count} reps validées`}</b>${s.partials ? ` · ${s.partials} incomplète(s)` : ''}
+      ${s.score != null ? `<div>Technique : <b>${Math.round(s.score * 100)} %</b></div>` : ''}
+      ${s.top.filter((t) => t.msg).map((t) => `<div class="hint">⚠️ ${esc(t.msg)} (${byId[exId].type === 'hold' ? `${Math.round(t.n)} s` : `${t.n}×`})</div>`).join('')}</div>` : '';
+  };
+  const setEx = () => { freeCam.setExercise(exId, { onRep: showSum, onHold: () => {} }); info(); showSum(); };
+  setEx();
+  root.querySelector('#ex').onchange = (e) => { exId = e.target.value; setEx(); };
+  root.querySelector('#tol').onchange = (e) => { d.settings.tolerance = e.target.value; freeCam.tolerance = e.target.value; save(); setEx(); };
+  root.querySelector('#rst').onclick = () => { freeCam.reset(); showSum(); say('Nouvelle série', { interrupt: true }); };
+  const go = root.querySelector('#go');
+  const upd = () => { go.innerHTML = freeCam.running ? `${icon('stop', 16)} Arrêter la caméra` : `${icon('camera', 16)} Démarrer la caméra`; };
+  upd();
+  go.onclick = async () => { if (freeCam.running) freeCam.stop(); else { go.disabled = true; await freeCam.start(); go.disabled = false; } upd(); };
+  secureCamBox(`#camera?ex=${exId}`).then((h) => { const b = root.querySelector('#securebox'); if (b) b.innerHTML = h; });
+  clearInterval(camSumTimer);
+  camSumTimer = setInterval(() => { if (/^#\/?camera/.test(location.hash) && byId[exId].type === 'hold') showSum(); }, 1000);
+}
+
+// ───────────── Téléphone ─────────────
+export const onMac = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+export const camTip = (t) => (onMac ? t : t.replace(/\bMac\b/g, 'téléphone').replace(/^téléphone/, 'Téléphone'));
+let qrLib = null;
+async function qrSvg(text) {
+  qrLib = qrLib || (await import('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/+esm')).default;
+  const q = qrLib(0, 'M'); q.addData(text); q.make();
+  return q.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+}
+/** Bouton « Activer la caméra du téléphone » (connexion sécurisée). */
+export async function secureCamBox(hash = '#camera') {
+  if (NOSERVER || window.isSecureContext) return '';
+  try {
+    const r = await api('/api/secure-url');
+    if (!r.available) return '';
+    return `<div class="card-in securebox"><b>${icon('lock', 16)} Activer la caméra du téléphone</b>
+      <p class="small muted" style="margin:6px 0 10px">Le téléphone n’autorise la caméra qu’en connexion sécurisée. La 1re fois, Safari affiche « Cette connexion n’est pas privée » : c’est normal (c’est ton propre Mac). Touche <b>Afficher les détails</b> → <b>consulter ce site web</b>.</p>
+      <a class="btn primary full" href="${esc(r.url + hash)}">${icon('camera', 18)} Ouvrir la version sécurisée</a></div>`;
+  } catch (e) { return ''; }
+}
+function phoneCard() {
+  if (WEB) {
+    const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
+    return `<div class="card">
+      <h3>${icon('phone', 18)} Ton appli</h3>
+      ${standalone ? `<p class="muted">${icon('check', 14)} Installée sur ton écran d’accueil. Elle marche même sans Internet et sans ton Mac.</p>`
+        : `<p class="muted">Installe-la pour l’avoir comme une vraie appli, utilisable <b>même sans Internet</b> :</p>
+      <ol class="list small">
+        <li>Sur iPhone, dans Safari : bouton <b>Partager</b> → <b>Sur l’écran d’accueil</b>.</li>
+        <li>Ouvre ensuite le coach <b>depuis cette icône</b> et fais ton bilan (ou importe tes données) là : l’icône a son propre espace, séparé de Safari.</li>
+      </ol>`}
+      <ul class="list small">
+        <li>Tes données restent <b>sur cet appareil</b> (rien n’est envoyé sur Internet). Fais <b>Exporter</b> de temps en temps pour garder une sauvegarde.</li>
+        <li>Le <b>coach caméra</b> marche ici (la 1re fois il faut Internet pour charger l’analyse des mouvements).</li>
+      </ul>
+    </div>`;
+  }
+  if (CLOUD) {
+    return `<div class="card">
+      <h3>${icon('phone', 18)} Sur tous tes appareils</h3>
+      <p class="muted">Cette version vit dans ton compte Claude : ouvre-la depuis l’app Claude sur ton téléphone (ou claude.ai), même si ton Mac est éteint. Tes données sont les mêmes partout.</p>
+      <ul class="list small">
+        <li>Sur iPhone : ouvre ce lien dans Safari puis <b>Partager → Sur l’écran d’accueil</b> pour avoir une icône.</li>
+        <li>Le <b>coach caméra</b> et les <b>notifications du Mac</b> restent dans l’app du Mac (les pages Claude n’ont pas accès à la caméra).</li>
+      </ul>
+    </div>`;
+  }
+  if (onMac) {
+    return `<div class="card" id="phone">
+      <h3>${icon('phone', 18)} Sur ton téléphone</h3>
+      <div class="phonebox">
+        <div class="qr" id="qr"><span class="muted small">QR code…</span></div>
+        <div style="flex:1;min-width:240px">
+          <ol>
+            <li>Ton téléphone doit être sur <b>le même Wi-Fi</b> que ce Mac.</li>
+            <li>Ouvre l’<b>appareil photo</b> et vise le QR code, puis touche le lien.</li>
+            <li>Dans Safari : bouton <b>Partager</b> → <b>Sur l’écran d’accueil</b>. Tu as l’appli comme une vraie appli.</li>
+          </ol>
+          <p class="hint">${icon('lock', 14)} Le QR contient un code secret : seuls les appareils qui l’ont scanné peuvent ouvrir ton coach. Tes données restent sur ce Mac, qui doit être allumé.</p>
+          <div class="url" id="purl"></div>
+          <div class="row">
+            <button class="btn sm" data-act="altqr">Le QR ne marche pas ?</button>
+            <button class="btn sm" data-act="regen">${icon('refresh', 14)} Nouveau code</button>
+            <button class="btn sm ghost" data-act="ptoggle"></button>
+          </div>
+          ${WEB_URL ? `<p class="hint">${icon('sparkle', 14)} <b>Mac éteint ou hors Wi-Fi ?</b> Utilise l’appli web : <a href="${WEB_URL}" target="_blank" rel="noopener">${WEB_URL}</a> (marche même sans Internet). Transfère tes données avec <b>Copier mes données</b> ci-dessous.</p>`
+            : CLOUD_URL.includes('COACH_ARTIFACT_ID') ? '' : `<p class="hint">${icon('sparkle', 14)} <b>Mac éteint ou hors Wi-Fi ?</b> Utilise la version Claude : <a href="${CLOUD_URL}" target="_blank" rel="noopener">${CLOUD_URL}</a>. Transfère tes données avec <b>Copier mes données</b> ci-dessous.</p>`}
+        </div>
+      </div>
+    </div>`;
+  }
+  return `<div class="card">
+    <h3>${icon('phone', 18)} Sur ce téléphone</h3>
+    <ol class="list">
+      <li>Pour l’avoir comme une appli : bouton <b>Partager</b> de Safari → <b>Sur l’écran d’accueil</b>.</li>
+      <li>Rappels de séance sur ton téléphone : <a href="/api/calendar.ics">ajoute le calendrier</a> (alertes avant chaque séance).</li>
+      <li>Ton Mac doit être allumé et sur le même Wi-Fi : c’est lui qui garde tes données.</li>
+    </ol>
+    <div id="securebox"></div>
+  </div>`;
+}
+async function bindPhone(root, msg) {
+  const box = root.querySelector('#securebox');
+  if (box) box.innerHTML = await secureCamBox('#camera');
+  if (!onMac || !root.querySelector('#phone')) return;
+  let alt = 0;
+  const draw = async () => {
+    let info;
+    try { info = await api('/api/phone'); } catch (e) { root.querySelector('#qr').innerHTML = '<span class="muted small">Serveur injoignable</span>'; return; }
+    const tg = root.querySelector('[data-act="ptoggle"]');
+    tg.textContent = info.enabled ? 'Couper l’accès téléphone' : 'Réactiver l’accès téléphone';
+    const url = info.urls[alt % info.urls.length];
+    root.querySelector('#purl').textContent = info.enabled ? url : '';
+    root.querySelector('[data-act="altqr"]').style.display = info.urls.length > 1 && info.enabled ? '' : 'none';
+    if (!info.enabled) { root.querySelector('#qr').innerHTML = `<span class="muted small" style="text-align:center">${icon('lock', 28)}<br>Accès téléphone coupé</span>`; return; }
+    try { root.querySelector('#qr').innerHTML = await qrSvg(url); } catch (e) { root.querySelector('#qr').innerHTML = '<span class="muted small">Connexion internet nécessaire pour dessiner le QR. Tape l’adresse ci-dessous.</span>'; }
+  };
+  root.querySelector('[data-act="altqr"]').onclick = () => { alt++; draw(); msg('Autre adresse (IP) : le QR a changé'); };
+  root.querySelector('[data-act="regen"]').onclick = async () => {
+    if (!(await ask('Créer un nouveau code ? Les téléphones déjà connectés devront rescanner le QR.', { ok: 'Nouveau code' }))) return;
+    await api('/api/phone', { action: 'regen' }); draw(); msg('Nouveau code créé ✓');
+  };
+  root.querySelector('[data-act="ptoggle"]').onclick = async () => {
+    const info = await api('/api/phone');
+    await api('/api/phone', { enabled: !info.enabled }); draw();
+  };
+  draw();
+}
+
+// ───────────── Réglages ─────────────
+export async function reglages(root, { editProfile }) {
+  const d = store.data, s = d.settings, ctx = ctxFrom(d);
+  let status = null;
+  if (!NOSERVER) { try { status = await api('/api/status'); } catch (e) { status = null; } }
+  const nx = nextSessionDate(d);
+  root.innerHTML = `
+    <div class="page narrow">
+      <div class="eyebrow">${icon('gear', 14)} Préférences</div>
+      <h1>Réglages</h1>
+      <div class="card">
+        <div class="row between"><h3>Mon profil</h3><button class="btn" data-act="edit">Refaire / modifier mon bilan</button></div>
+        <p class="muted">${esc(d.profile.prenom)} · ${d.profile.age} ans · ${d.profile.taille} cm · ${d.profile.poids} kg · objectif : ${esc(d.profile.objectif)} · matériel : ${(d.profile.equipement || []).length} objets</p>
+      </div>
+      <form class="card" id="plan">
+        <h3>Planning & rappels</h3>
+        <div class="choices">${[1, 2, 3, 4, 5, 6, 7].map((k) => `<label class="choice sm ${s.days.includes(k) ? 'on' : ''}"><input type="checkbox" name="days" value="${k}" ${s.days.includes(k) ? 'checked' : ''}><b>${JOURS[k]}</b></label>`).join('')}</div>
+        <div class="grid3">
+          <label class="field"><span>Heure</span><input type="time" name="time" value="${s.time}"></label>
+          <label class="field"><span>Durée</span><select name="duration">${[20, 30, 45].map((m) => `<option ${+s.duration === m ? 'selected' : ''} value="${m}">${m} min</option>`).join('')}</select></label>
+          <label class="field"><span>Rappel avant</span><select name="remindBefore">${[0, 5, 15, 30, 60].map((m) => `<option ${+s.remindBefore === m ? 'selected' : ''} value="${m}">${m ? `${m} min avant` : 'Aucun'}</option>`).join('')}</select></label>
+        </div>
+        <div ${NOSERVER ? 'style="display:none"' : ''}>
+        <label class="check"><input type="checkbox" name="insistent" ${s.insistent ? 'checked' : ''}> Fenêtre « C’est l’heure ! » qui ouvre la séance</label>
+        <label class="check"><input type="checkbox" name="nudge" ${s.nudge ? 'checked' : ''}> Relance si la séance n’est pas faite 1 h après</label>
+        <label class="check"><input type="checkbox" name="hyd" ${s.hydration.enabled ? 'checked' : ''}> Rappels d’hydratation de
+          <input type="time" name="hstart" value="${s.hydration.start}"> à <input type="time" name="hend" value="${s.hydration.end}"> toutes les
+          <select name="hevery">${[60, 90, 120, 180].map((m) => `<option ${+s.hydration.every === m ? 'selected' : ''} value="${m}">${m / 60} h</option>`).join('')}</select></label>
+        </div>
+        <div class="row end"><button class="btn primary">Enregistrer</button></div>
+      </form>
+      <div class="card">
+        <h3>${NOSERVER ? 'Rappels' : 'Notifications'}</h3>
+        ${NOSERVER ? `<p class="muted">Pour être prévenu sur ton téléphone avant chaque séance (même Mac éteint), ajoute tes séances à ton calendrier. Refais-le si tu changes tes jours ou ton heure.</p>
+          <p class="muted">Prochaine séance : ${nx ? nx.toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '—'}</p>`
+          : status ? `<p>Service de rappels : <b class="${status.scheduler ? 'ok' : 'ko'}">${status.scheduler ? 'actif ✓' : 'inactif'}</b>${status.agent ? ' · démarre automatiquement avec ton Mac ✓' : ' · <span class="ko">non installé au démarrage (lance install.sh)</span>'}</p>
+          <p class="muted">Prochaine séance : ${nx ? nx.toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '—'}</p>`
+          : '<p class="ko">Le serveur local ne répond pas : les rappels ne peuvent pas partir. Lance « Coach Sportif » depuis ton dossier Applications.</p>'}
+        <div class="row">
+          ${NOSERVER ? '' : `<button class="btn" data-act="ntest">${icon('bell', 16)} Tester une notification${onMac ? '' : ' (sur le Mac)'}</button>`}
+          ${onMac && !NOSERVER ? `<button class="btn" data-act="dtest">${icon('sparkle', 16)} Tester la fenêtre de rappel</button>` : ''}
+          <button class="btn" data-act="ics">${icon('calendar', 16)} Ajouter au Calendrier (iPhone aussi)</button>
+        </div>
+        ${NOSERVER ? '' : '<p class="hint">Si rien ne s’affiche : Réglages Système → Notifications → <b>Éditeur de scripts</b> (Script Editor) → autoriser. Le Mac doit être allumé et ouvert à l’heure du rappel ; l’export Calendrier te prévient aussi sur ton iPhone.</p>'}
+      </div>
+      ${phoneCard()}
+      <form class="card" id="coachf">
+        <h3>Coach</h3>
+        <div class="grid3">
+          <label class="field"><span>Ton</span><select name="tone">${[['bienveillant', '🤗 Bienveillant'], ['motivant', '🔥 Motivant'], ['cash', '🪖 Cash']].map(([v, l]) => `<option ${s.tone === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>
+          ${CAN_CAM ? `<label class="field"><span>Précision caméra</span><select name="camQuality"><option value="full" ${s.camQuality === 'full' ? 'selected' : ''}>Haute (recommandé)</option><option value="lite" ${s.camQuality === 'lite' ? 'selected' : ''}>Rapide (Mac ancien)</option></select></label>
+          <label class="field"><span>Exigence caméra</span><select name="tolerance">${[['strict', 'Stricte'], ['normal', 'Normale'], ['tolerant', 'Tolérante']].map(([v, l]) => `<option ${s.tolerance === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>` : ''}
+        </div>
+        <label class="check"><input type="checkbox" name="voice" ${s.voice ? 'checked' : ''}> Coach vocal (annonces, comptage, corrections)</label>
+        <div class="row end"><button type="button" class="btn" data-act="vtest">🔊 Tester la voix</button><button class="btn primary">Enregistrer</button></div>
+      </form>
+      <div class="card">
+        <h3>Ajuster mes niveaux</h3>
+        <p class="muted">Un exercice trop facile ou trop dur ? Change-le ici, le coach repartira de là.</p>
+        <div class="grid two">${Object.entries(PATTERNS).map(([pt, nom]) => {
+          const lad = ladder(pt, ctx); const cur = currentExercise(d, pt, ctx);
+          return lad.length ? `<label class="field"><span>${nom}</span><select data-lvl="${pt}">${lad.map((e) => `<option value="${e.lvl}" ${e.id === cur?.id ? 'selected' : ''}>${e.lvl}. ${esc(e.nom)}</option>`).join('')}</select></label>` : '';
+        }).join('')}</div>
+      </div>
+      <div class="card">
+        <h3>Mes données</h3>
+        ${WEB ? '<p class="muted">Tes données sont enregistrées <b>sur cet appareil uniquement</b>, rien ne part sur Internet. Pense à <b>Exporter</b> de temps en temps : c’est ta sauvegarde si tu changes de téléphone.</p>'
+          : CLOUD ? '<p class="muted">Tes données sont enregistrées dans ton espace privé de ton compte Claude : toi seul y as accès, et elles sont les mêmes sur ton téléphone et ton Mac.</p>'
+          : '<p class="muted">Tout est stocké sur ton Mac : <code>~/CoachSportif/data/data.json</code> (sauvegarde quotidienne automatique). Le Mac et le téléphone partagent les mêmes données.</p>'}
+        <div class="row">
+          ${NOSERVER ? '' : `<button class="btn primary" data-act="copy">${icon('upload', 16)} Copier mes données</button>`}
+          <button class="btn" data-act="export">${icon('download', 16)} Exporter</button>
+          <button class="btn" data-act="import">${icon('upload', 16)} Importer</button>
+          <button class="btn danger" data-act="reset">Tout réinitialiser</button>
+        </div>
+        ${NOSERVER ? '' : `<p class="hint">« Copier mes données » sert à les transférer dans ${WEB_URL ? 'l’appli web' : 'la version Claude'} (Réglages → Importer, puis coller).</p>`}
+      </div>
+    </div>`;
+  const msg = toast;
+  root.querySelector('[data-act="edit"]').onclick = editProfile;
+  bindPhone(root, msg);
+  root.querySelectorAll('.choice input').forEach((i) => i.onchange = () => i.closest('.choice').classList.toggle('on', i.checked));
+  root.querySelector('#plan').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const days = fd.getAll('days').map(Number).sort();
+    if (days.length < 2) return msg('Choisis au moins 2 jours.');
+    Object.assign(s, { days, time: fd.get('time'), duration: +fd.get('duration'), remindBefore: +fd.get('remindBefore'), insistent: !!fd.get('insistent'), nudge: !!fd.get('nudge') });
+    s.hydration = { enabled: !!fd.get('hyd'), start: fd.get('hstart'), end: fd.get('hend'), every: +fd.get('hevery') };
+    d.profile.joursSemaine = days.length;
+    save(true); msg('Planning enregistré ✓'); reglages(root, { editProfile });
+  };
+  root.querySelector('#coachf').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    Object.assign(s, { tone: fd.get('tone'), camQuality: fd.get('camQuality'), tolerance: fd.get('tolerance'), voice: !!fd.get('voice') });
+    setVoiceEnabled(s.voice);
+    save(true); msg('Coach mis à jour ✓');
+  };
+  root.querySelector('[data-act="vtest"]').onclick = () => { setVoiceEnabled(true); say(`Salut ${d.profile.prenom} ! C’est ton coach. On va faire du bon travail ensemble.`, { interrupt: true }); };
+  if (!NOSERVER) root.querySelector('[data-act="ntest"]').onclick = () => api('/api/notify', { kind: 'test' }).then(() => msg('Notification envoyée')).catch(() => msg('Serveur injoignable'));
+  if (onMac && !NOSERVER) root.querySelector('[data-act="dtest"]').onclick = () => api('/api/notify', { kind: 'dialog' }).then(() => msg('Fenêtre envoyée')).catch(() => msg('Serveur injoignable'));
+  root.querySelectorAll('[data-lvl]').forEach((sel) => sel.onchange = () => { d.program.levels[sel.dataset.lvl] = +sel.value; save(); msg('Niveau mis à jour ✓'); });
+  root.querySelector('[data-act="ics"]').onclick = async () => {
+    try { await saveFile('coach-sportif.ics', icsText(d), 'text/calendar'); msg('Calendrier prêt : ouvre le fichier pour l’ajouter'); }
+    catch (e) { if (e?.code !== 'declined') msg('Enregistrement impossible ici'); }
+  };
+  root.querySelector('[data-act="export"]').onclick = async () => {
+    try { await saveFile(`coach-sportif-${dateStr()}.json`, JSON.stringify(d, null, 2)); } catch (e) { if (e?.code !== 'declined') msg('Export impossible ici'); }
+  };
+  root.querySelector('[data-act="copy"]')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(JSON.stringify(d)); msg('Données copiées ✓ Colle-les dans la version Claude'); }
+    catch (e) { msg('Copie impossible : utilise Exporter'); }
+  });
+  root.querySelector('[data-act="import"]').onclick = () => importDialog();
+  root.querySelector('[data-act="reset"]').onclick = async () => {
+    if (!(await ask('Effacer TOUTES tes données (profil, séances, mesures) ?', { ok: 'Continuer', danger: true }))) return;
+    if (!(await ask(NOSERVER ? 'Vraiment sûr ? C’est définitif.' : 'Vraiment sûr ? C’est définitif (une sauvegarde reste dans data/backups).', { ok: 'Tout effacer', danger: true }))) return;
+    store.data = { ...defaults(), profile: null };
+    await save(true, { force: true });
+    window.dispatchEvent(new CustomEvent('coach:reload'));
+  };
+}
