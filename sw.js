@@ -1,5 +1,5 @@
 // Garde l'appli sur le téléphone pour qu'elle marche sans Internet.
-const VERSION = 'coach-20261213185311';
+const VERSION = 'coach-20261213192500';
 const FILES = [
   './',
   'index.html',
@@ -17,6 +17,7 @@ const FILES = [
   'js/pose.js',
   'js/program.js',
   'js/rank.js',
+  'js/rpg.js',
   'js/store.js',
   'js/views.js',
   'js/workout.js',
@@ -52,4 +53,20 @@ self.addEventListener('fetch', (e) => {
       return res;
     }));
   }
+});
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Coach Sportif', {
+    body: d.body || 'C’est l’heure de ta séance 💪', icon: 'icon-192.png', badge: 'icon-192.png',
+    tag: d.tag || 'seance', renotify: true, data: { go: d.go || 'seance' },
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const go = (e.notification.data && e.notification.data.go) || 'accueil';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) if (c.url.startsWith(self.registration.scope)) { c.postMessage({ go }); return c.focus(); }
+    return self.clients.openWindow(new URL('./#' + go, self.registration.scope).href);
+  }));
 });

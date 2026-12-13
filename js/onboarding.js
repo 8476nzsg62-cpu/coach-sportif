@@ -220,7 +220,7 @@ function showResult(root, onDone) {
     <div class="onb">
       <div class="card onb-card">
         <h2>Ton plan est prêt, ${esc(p.prenom)} 🎉</h2>
-        <div class="card-in rank-mini" style="margin-bottom:14px">${rankBadge(ri.cur.id, 64)}<div><b>Ton rang de départ : ${ri.cur.id} · ${ri.cur.nom}</b><small>${ri.score} pts sur 1000. Les rangs vont de G à Z (le sommet). Tu montes avec ta force, ta régularité, ta technique et ta progression.${ri.next ? ` Prochain rang : ${ri.next.id} à ${ri.next.min} pts.` : ''}</small></div></div>
+        <div class="card-in rank-mini" style="margin-bottom:14px">${rankBadge(ri.cur.id, 64, ri.div)}<div><b>Ton rang de départ : ${ri.label} · ${ri.cur.nom}</b><small>${ri.score} pts sur 1000. Les rangs vont de G à Z (le sommet). Il dépend de tes performances dans 6 disciplines (poussée, jambes, tirage, gainage, endurance, technique), selon des barèmes adaptés à ton profil.${ri.next ? ` Prochain rang : ${ri.next.id} à ${ri.next.min} pts.` : ''}</small></div></div>
         ${medical ? '<div class="alert">⚠️ Tu as répondu « oui » à une question santé : demande l’avis de ton médecin avant de commencer. Le programme reste doux, mais c’est important.</div>' : ''}
         <div class="stats">
           <div><b>${fmt(b.imc, 1)}</b><small>IMC · ${b.imcLabel || ''}</small></div>

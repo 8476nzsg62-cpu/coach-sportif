@@ -10,7 +10,7 @@ import { CLOUD, WEB, NOSERVER } from './env.js';
 const NAV = [
   ['accueil', 'home', 'Accueil'],
   ['seance', 'play', 'Séance'],
-  ...(CLOUD ? [] : [['camera', 'camera', 'Coach caméra']]),
+  ...(CLOUD ? [] : [['camera', 'camera', 'Caméra & Arène']]),
   ['programme', 'calendar', 'Programme'],
   ['progres', 'chart', 'Progrès'],
   ['nutrition', 'leaf', 'Nutrition'],
@@ -57,7 +57,7 @@ function sideRank() {
   const sr = document.querySelector('.side-rank');
   if (!sr || !store.data?.profile) return;
   const ri = rankInfo(store.data);
-  sr.innerHTML = `${rankBadge(ri.cur.id, 38)}<div><b>Rang ${ri.cur.id} · ${ri.cur.nom}</b><small>${ri.score} pts${ri.next ? ` · ${ri.toNext} pour ${ri.next.id}` : ''}</small></div>`;
+  sr.innerHTML = `${rankBadge(ri.cur.id, 38, ri.div)}<div><b>Rang ${ri.label} · ${ri.cur.nom}</b><small>${ri.score} pts${ri.next ? ` · ${ri.toNext} pour ${ri.next.id}` : ''}</small></div>`;
 }
 window.addEventListener('coach:rank', sideRank);
 
@@ -129,6 +129,8 @@ window.addEventListener('coach:toast', (e) => { toast(e.detail); updateFoot(); }
 // Version site : marche sans Internet (fichiers gardés par le téléphone)
 if (WEB && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Mode hors ligne indisponible', e)));
+  // un toucher sur une notification ouvre la bonne page
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) location.hash = `#${e.data.go}`; });
 }
 
 (async function init() {

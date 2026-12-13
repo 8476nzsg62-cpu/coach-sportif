@@ -8,7 +8,8 @@ import { CameraCoach } from './pose.js';
 import { secureCamBox, camTip, ask } from './views.js';
 import { CAN_CAM } from './env.js';
 import { icon } from './icons.js';
-import { updateRank, rankBadge, rankById, rankInfo } from './rank.js';
+import { updateRank, rankBadge, rankById, rankInfo, records } from './rank.js';
+import { camRep, sessionRewards, levelOf, rpg } from './rpg.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
@@ -327,12 +328,13 @@ function stepSet(step) {
     <div class="meta">Tempo <b>${ex.tempo}</b> <span class="muted">(descente-pause-montée en s)</span> · Garde <b>${rir}</b> rep${rir === '3' ? 's' : '(s)'} en réserve${perf ? ` · Dernière fois : <b>${perf}</b>` : ''}</div>
     ${step.lastSetPhase ? '<div class="alert soft">🔥 Dernière série : va jusqu’à la dernière répétition PROPRE possible.</div>' : ''}
     <ul class="cues">${ex.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
-    <details ${firstSet && (store.data.logs || []).every((l) => !(l.exercises || []).some((e) => e.id === ex.id)) ? 'open' : ''}><summary>Comment faire</summary>
+    <details ${firstSet && !matchMedia('(max-width: 860px)').matches && (store.data.logs || []).every((l) => !(l.exercises || []).some((e) => e.id === ex.id)) ? 'open' : ''}><summary>Comment faire</summary>
       <ol>${ex.how.map((h) => `<li>${esc(h)}</li>`).join('')}</ol>
       <p><b>Erreurs à éviter :</b> ${ex.erreurs.map(esc).join(' · ')}</p>
       ${ex.charge ? `<p><b>Charge :</b> ${esc(ex.charge)}</p>` : ''}
       <a href="https://www.youtube.com/results?search_query=${encodeURIComponent(ex.demo)}" target="_blank" rel="noopener">▶︎ Voir une démo vidéo</a>
     </details>
+    <div class="wk-actions">
     ${isHold ? `
       <div class="hold">
         <div class="big-timer" id="ht">${step.target}</div>
@@ -349,6 +351,7 @@ function stepSet(step) {
     <div class="row">
       ${hasCam ? `<button class="btn ${camOn ? 'on' : ''}" data-act="cam">📷 Coach caméra : ${camOn ? 'ON' : 'OFF'}</button>` : '<span class="muted small">📷 Pas d’analyse caméra pour cet exercice</span>'}
       <button class="btn ghost sm" data-act="skipset">Passer la série</button>
+    </div>
     </div>`, { withCam: hasCam && camOn });
   bindCommon();
 
@@ -362,7 +365,10 @@ function stepSet(step) {
     W.root.querySelector('.wk-cam-tip').textContent = `📍 ${camTip(ex.cam.tip)}`;
     cam.setExercise(ex.id, {
       target: step.target, side: !!ex.side,
-      onRep: ({ count }) => {
+      onRep: ({ count, q }) => {
+        const g = camRep(store.data, { q: q || 'ok', exId: ex.id });
+        const tip = W?.root.querySelector('.wk-cam-tip');
+        if (tip && g.gained) { const sp = document.createElement('span'); sp.className = `xp-pop ${g.crit ? 'crit' : ''}`; sp.textContent = g.crit ? `Critique ! +${g.gained} XP` : `+${g.gained} XP`; tip.appendChild(sp); setTimeout(() => sp.remove(), 1200); }
         const v = ex.side ? Math.floor(count / 2) : count;
         const inp = W.root.querySelector('#reps'); if (inp) inp.value = v;
         reps = v;
@@ -601,13 +607,17 @@ function renderSummary() {
     log.exercises = log.exercises.filter((e) => e.sets.length);
     const msgs = log.complete ? applyProgression(store.data, log) : [];
     log.levelMsgs = msgs;
+    const recBefore = records(store.data);
     store.data.logs.push(log);
+    const rw = sessionRewards(store.data, log, recBefore);
+    const lv = levelOf(rpg(store.data).xp);
     store.data.history = [...(store.data.history || []), ...msgs.map((m) => ({ ...m, date: log.date }))];
     store.data.meta.active = null;
     const rc = updateRank(store.data, 'séance');
     const ri = rankInfo(store.data);
     save(true);
     if (rc?.dir === 'up') setTimeout(() => say(`Promotion ! Tu passes rang ${rc.to}, ${rankById[rc.to].nom}. Énorme !`, { interrupt: true }), 300);
+    else if (rw.prs.length) setTimeout(() => say(`Nouveau record en ${rw.prs[0].nom} !`, { interrupt: true }), 300);
     const root = W.root;
     W = null; leaveWorkout();
     root.innerHTML = `
@@ -615,7 +625,15 @@ function renderSummary() {
         <h1>Séance enregistrée 💾</h1>
         ${rc?.dir === 'up' ? `<div class="card rank-up">${rankBadge(rc.to, 104)}<div class="eyebrow" style="justify-content:center">Promotion</div><h2>Rang ${rc.to} · ${rankById[rc.to].nom}</h2><p class="muted">Tu passes de ${rc.from} à ${rc.to}. Continue comme ça !</p></div>`
           : rc?.dir === 'down' ? `<div class="card"><p>Ton rang passe de ${rc.from} à ${rc.to} : quelques séances manquées. Tu remontes vite en reprenant le rythme 💪</p></div>`
-          : `<div class="card rank-mini">${rankBadge(ri.cur.id, 52)}<div><b>Rang ${ri.cur.id} · ${ri.score} pts</b><small>${ri.next ? `Encore ${ri.toNext} pts pour le rang ${ri.next.id}` : 'Rang maximum 👑'}</small></div></div>`}
+          : `<div class="card rank-mini">${rankBadge(ri.cur.id, 52, ri.div)}<div><b>Rang ${ri.label} · ${ri.score} pts</b><small>${ri.next ? `Encore ${ri.toNext} pts pour le rang ${ri.next.id}` : 'Rang maximum 👑'}</small></div></div>`}
+        <div class="card xp-card">
+          <div class="row between" style="margin:0"><h3 style="margin:0">⚔️ +${rw.xp} XP</h3><b>Niveau ${lv.lvl}</b></div>
+          ${rw.to > rw.from ? `<p class="lvlup">⬆️ Ton héros passe au <b>niveau ${rw.to}</b> !</p>` : ''}
+          <div class="bar xpbar"><div style="width:${Math.round(lv.pct * 100)}%"></div></div>
+          <small class="muted">${lv.cur} / ${lv.need} XP pour le niveau ${lv.lvl + 1}</small>
+          ${rw.prs.length ? `<h4>🏅 Nouveaux records</h4><ul class="list">${rw.prs.map((p) => `<li>${p.ic} ${p.nom} : <b>${String(p.to).replace('.', ',')}</b> ${p.unit} <small class="muted">(avant ${String(p.from).replace('.', ',')})</small></li>`).join('')}</ul>` : ''}
+          ${rw.quests.length ? `<h4>🗺️ Quêtes accomplies</h4><ul class="list">${rw.quests.map((q) => `<li>${esc(q.label)} <b>+${q.xp} XP</b></li>`).join('')}</ul>` : ''}
+        </div>
         ${msgs.length ? `<div class="card"><h3>Progression</h3><ul class="list">${msgs.map((m) => `<li class="lv-${m.t}">${esc(m.txt)}</li>`).join('')}</ul></div>`
           : '<div class="card"><p>Même niveau la prochaine fois : vise <b>+1 répétition</b> par série. C’est comme ça qu’on progresse 📈</p></div>'}
         <div class="card"><p>💧 Bois encore un grand verre d’eau (250–300 ml) et mange un repas avec des protéines dans les 2 heures.</p></div>

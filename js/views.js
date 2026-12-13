@@ -1,6 +1,6 @@
 // Pages : accueil, programme, progrès, nutrition, coach caméra, réglages.
 import { store, save, api, saveFile, defaults } from './store.js';
-import { CLOUD, WEB, NOSERVER, CAN_CAM, LOCAL_URL, CLOUD_URL, WEB_URL } from './env.js';
+import { CLOUD, WEB, NOSERVER, CAN_CAM, LOCAL_URL, CLOUD_URL, WEB_URL, VAPID_PUBLIC } from './env.js';
 import { EXERCICES, PATTERNS, EQUIPEMENT, ZONES, byId } from './exercises.js';
 import {
   computeBody, programWeek, phaseFor, nextSessionDate, nextSessionKey, TEMPLATES, weekStats, streakWeeks, badges,
@@ -9,7 +9,8 @@ import {
 import { CameraCoach, ANALYZERS } from './pose.js';
 import { say, setVoiceEnabled } from './coach.js';
 import { icon, ring } from './icons.js';
-import { rankCard, rankBadge, rankInfo, updateRank, rankById, RANKS } from './rank.js';
+import { rankCard, rankBadge, rankInfo, updateRank, rankById, RANKS, coefOf } from './rank.js';
+import { heroInfo, questsFor, claimQuests, camRep, camHold, BOSSES, bossUnlocked, damage, holdDamage, bossWin, rpg } from './rpg.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fr = (n, dec = 0) => (n == null || isNaN(n) ? '—' : Number(n).toLocaleString('fr-FR', { maximumFractionDigits: dec, minimumFractionDigits: dec }));
@@ -153,6 +154,30 @@ const TIPS = [
 ];
 
 // ───────────── Accueil ─────────────
+// ───────────── RPG : héros et quêtes ─────────────
+function heroCard(h) {
+  return `<div class="card hero-card">
+    <div class="hero-top"><div class="avatar">${h.classe.em}</div>
+      <div style="min-width:0"><div class="eyebrow">Ton héros</div><h3 style="margin:2px 0">${h.title} · ${h.classe.nom}</h3>
+      <small class="muted">Niveau <b>${h.lvl}</b> · ${h.xp.toLocaleString('fr-FR')} XP${h.trophies.length ? ` · ${h.trophies.length} boss vaincu${h.trophies.length > 1 ? 's' : ''}` : ''}</small></div>
+      <div class="lvl">${h.lvl}</div></div>
+    <div class="bar xpbar"><div style="width:${Math.round(h.pct * 100)}%"></div></div>
+    <small class="muted">${h.cur} / ${h.need} XP pour le niveau ${h.lvl + 1}</small>
+    <div class="stats5">${h.stats.map((st) => `<div title="${st.nom}"><b>${st.val}</b><small>${st.id}</small><i style="--v:${st.val}%"></i></div>`).join('')}</div>
+    ${CAN_CAM ? `<div class="row" style="margin-bottom:0"><a class="btn sm primary" href="#camera?mode=arene">⚔️ Entrer dans l’Arène</a></div>` : ''}
+  </div>`;
+}
+function questsCard(qs) {
+  return `<div class="card quests">
+    <h3>🗺️ Quêtes du jour</h3>
+    ${qs.map((q) => `<div class="quest ${q.done ? 'done' : ''}">
+      <div class="row between" style="margin:0;flex-wrap:nowrap"><span>${q.done ? '✅' : '◻️'} ${esc(q.label)}</span><b class="xp">+${q.xp} XP</b></div>
+      <div class="bar thin"><div style="width:${Math.round(Math.min(1, q.prog / q.goal) * 100)}%"></div></div>
+      <small class="muted">${q.progTxt}</small></div>`).join('')}
+    <p class="small muted" style="margin-bottom:0">Nouvelles quêtes chaque jour. L’XP fait monter ton héros ; le rang, lui, ne bouge qu’avec tes performances.</p>
+  </div>`;
+}
+
 export function dashboard(root) {
   const d = store.data, p = d.profile, b = computeBody(p);
   const pw = programWeek(d);
@@ -189,19 +214,23 @@ export function dashboard(root) {
 
   const doneN = d.logs.filter((l) => l.complete !== false).length;
   const rc = updateRank(d, 'mise à jour');
-  if (rc) save();
+  const claimed = claimQuests(d);
+  if (rc || claimed.length) save();
+  if (claimed.length) setTimeout(() => toast(`Quête accomplie ! +${claimed.reduce((a, q) => a + q.xp, 0)} XP`), 300);
   const ri = rankInfo(d);
+  const hero = heroInfo(d);
+  const quests = questsFor(d);
   const dateTxt = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
   root.innerHTML = `
     <div class="page">
       <div class="hello">
         <div><div class="date">${dateTxt}</div><h1>Salut ${esc(p.prenom)} 👋</h1>
         <p class="muted">Semaine ${pw.week} · Cycle ${pw.cycle} · <b>${pw.phase.nom}</b></p></div>
-        <a href="#progres" title="Rang ${ri.cur.id} · ${ri.cur.nom} — ${ri.score} pts">${rankBadge(ri.cur.id, 54)}</a>
+        <a href="#progres" title="Rang ${ri.label} · ${ri.cur.nom} — ${ri.score} pts">${rankBadge(ri.cur.id, 54, ri.div)}</a>
       </div>
       ${p.pourquoi ? `<div class="why" style="margin:-6px 0 18px">« ${esc(p.pourquoi)} »<small>ton pourquoi</small></div>` : ''}
       <div class="tiles">
-        ${CAN_CAM ? `<a class="tile" href="#camera"><span class="ic blue">${icon('camera', 20)}</span>Coach caméra<small>Corrige ta technique</small></a>` : `<a class="tile" href="#progres"><span class="ic blue">${icon('trophy', 20)}</span>Mon rang<small>Progrès, badges</small></a>`}
+        ${CAN_CAM ? `<a class="tile" href="#camera?mode=arene"><span class="ic blue">${icon('camera', 20)}</span>Arène ⚔️<small>Combats à la caméra</small></a>` : `<a class="tile" href="#progres"><span class="ic blue">${icon('trophy', 20)}</span>Mon rang<small>Progrès, badges</small></a>`}
         <a class="tile" href="#programme"><span class="ic mint">${icon('calendar', 20)}</span>Programme<small>Tes 12 semaines</small></a>
         <a class="tile" href="#nutrition"><span class="ic sun">${icon('leaf', 20)}</span>Nutrition<small>Repas, sommeil</small></a>
       </div>
@@ -221,6 +250,8 @@ export function dashboard(root) {
           ${pw.phase.tests ? '<div class="alert soft">🧪 Semaine de tests : refais tes tests (pompes, squats, planche) dans l’onglet Progrès.</div>' : ''}
         </div>
         ${rankCard(d, { compact: true })}
+        ${heroCard(hero)}
+        ${questsCard(quests)}
         <div class="card">
           <h3>${icon('calendar', 18)} Cette semaine</h3>
           <div class="ringcard">
@@ -346,10 +377,11 @@ export function progres(root) {
         ${rankCard(d)}
         <div class="card">
           <h3>${icon('trophy', 18)} Historique de rang</h3>
-          <p class="muted small">Ton rang monte dès que tu passes le seuil. Il ne redescend que si tes résultats baissent nettement (séances manquées pendant des semaines), et d’un seul cran par semaine au maximum.</p>
-          <ul class="rank-hist">${[...(d.rank?.history || [])].reverse().slice(0, 8).map((h) => `<li>${rankBadge(h.rank, 34)}<div><b>${h.t === 'start' ? 'Classement de départ' : h.t === 'up' ? `Promotion : ${h.from} → ${h.rank}` : `Rétrogradé : ${h.from} → ${h.rank}`}</b><br><small class="muted">${fmtDate(h.date)} · ${h.score} pts · ${rankById[h.rank].nom}</small></div></li>`).join('') || '<li class="muted">Ton classement apparaîtra ici.</li>'}</ul>
+          <p class="muted small">Ton rang vient de tes <b>performances</b> des 8 dernières semaines dans 6 disciplines (barèmes adaptés à ton sexe et ton âge). Pour monter : le score, <b>pas de point faible</b>, assez de séances, et à partir de B un test récent et la technique validée à la caméra. Il ne redescend que nettement sous le seuil, d’un cran par semaine au maximum.</p>
+          <ul class="rank-hist">${[...(d.rank?.history || [])].reverse().slice(0, 8).map((h) => `<li>${rankBadge(h.rank, 34)}<div><b>${h.t === 'start' ? 'Classement de départ' : h.t === 'reset' ? 'Reclassement (nouveau système)' : h.t === 'up' ? `Promotion : ${h.from} → ${h.rank}` : `Rétrogradé : ${h.from} → ${h.rank}`}</b><br><small class="muted">${fmtDate(h.date)} · ${h.score} pts · ${rankById[h.rank].nom}</small></div></li>`).join('') || '<li class="muted">Ton classement apparaîtra ici.</li>'}</ul>
           <h4>Les seuils</h4>
           <div class="small muted">${RANKS.map((r) => `<b>${r.id}</b> ${r.nom} ${r.min}`).join(' · ')}</div>
+          <p class="small muted">Chaque rang a 3 divisions : III → II → I.</p>
         </div>
       </div>
       <div class="stats">
@@ -474,8 +506,154 @@ export function nutrition(root) {
 // ───────────── Coach caméra (mode libre) ─────────────
 let freeCam = null;
 let camSumTimer = null;
-export function leaveCamera() { clearInterval(camSumTimer); if (freeCam) { freeCam.stop(); } }
+let fightTimer = null;
+export function leaveCamera() { clearInterval(camSumTimer); clearInterval(fightTimer); delete window.__arena; document.body.classList.remove('fighting'); if (freeCam) { freeCam.stop(); } }
+const modeTabs = (mode) => `<div class="seg"><a class="${mode === 'libre' ? 'on' : ''}" href="#camera">🎥 Entraînement libre</a><a class="${mode === 'arene' ? 'on' : ''}" href="#camera?mode=arene">⚔️ Arène</a></div>`;
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const camExerciseOptions = (list, sel) => Object.entries(PATTERNS).map(([pt, nom]) => {
+  const items = list.filter((e) => e.pattern === pt);
+  return items.length ? `<optgroup label="${nom}">${items.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.nom)} · ×${coefOf(e.id).toFixed(1).replace('.', ',')}</option>`).join('')}</optgroup>` : '';
+}).join('');
+
+/** Arène : choix du boss, puis combat à la caméra. */
+function arenaPage(root, query) {
+  const d = store.data;
+  clearInterval(fightTimer); delete window.__arena; document.body.classList.remove('fighting');
+  const r = rpg(d);
+  const bi = BOSSES.findIndex((b) => b.id === query.boss);
+  if (bi < 0 || !bossUnlocked(d, bi)) {
+    if (freeCam?.running) freeCam.stop();
+    const h = heroInfo(d);
+    root.innerHTML = `<div class="page">
+      <div class="eyebrow">${icon('sparkle', 14)} Mode RPG</div>
+      <h1>Arène</h1>
+      ${modeTabs('arene')}
+      <p class="muted">Bats chaque boss avant la fin du chrono : chaque répétition validée par la caméra lui inflige des dégâts. Une rep <b>parfaite</b> après 3 reps propres d’affilée = <b>coup critique</b>, et ton <b>combo</b> augmente les dégâts (jusqu’à +80 %). Une rep ratée casse le combo et soigne le boss. Un exercice plus dur frappe plus fort.</p>
+      <div class="card arena-hero"><div class="avatar">${h.classe.em}</div><div><b>${h.title} · ${h.classe.nom} · niveau ${h.lvl}</b><small class="muted">${h.trophies.length} / ${BOSSES.length} boss vaincus · combo record du jour ×${r.day.comboMax}</small></div></div>
+      <div class="boss-grid">${BOSSES.map((b, i) => {
+        const locked = !bossUnlocked(d, i); const rec = r.bosses[b.id];
+        return `<a class="boss ${locked ? 'locked' : ''} ${rec?.wins ? 'won' : ''}" href="${locked ? '#camera?mode=arene' : `#camera?mode=arene&boss=${b.id}`}" style="--b1:${b.c1};--b2:${b.c2}">
+          <span class="em">${locked ? '🔒' : b.em}</span><b>${esc(b.nom)}</b><small>${b.hp} PV · ${mmss(b.secs)}</small>
+          <small class="lore">${rec?.wins ? `✓ Vaincu ×${rec.wins} · record ${mmss(rec.best)}` : locked ? 'Bats le boss précédent pour le débloquer' : esc(b.lore)}</small></a>`;
+      }).join('')}</div>
+    </div>`;
+    return;
+  }
+  const b = BOSSES[bi];
+  const list = EXERCICES.filter((e) => e.cam);
+  const cur = currentExercise(d, 'squat', ctxFrom(d));
+  let exId = query.ex && byId[query.ex]?.cam ? query.ex : cur?.cam ? cur.id : list[0].id;
+  root.innerHTML = `<div class="page">
+    <div class="eyebrow">⚔️ Arène · boss ${bi + 1} / ${BOSSES.length}</div>
+    <h1>${b.em} ${esc(b.nom)}</h1>
+    <div class="boss-hud" style="--b1:${b.c1};--b2:${b.c2}">
+      <div class="boss-face">${b.em}</div>
+      <div class="hud-main">
+        <div class="hp"><div class="hp-fill"></div><span class="hp-txt"></span></div>
+        <div class="hud-row"><span class="timer">⏱ ${mmss(b.secs)}</span><span class="combo">Combo ×0</span></div>
+      </div>
+      <div class="dmg-layer"></div>
+    </div>
+    <div class="cam-page arena">
+      <div class="cam-side card">
+        <label class="field"><span>Ton arme (l’exercice)</span><select id="ex">${camExerciseOptions(list, exId)}</select></label>
+        <p class="hint" id="extip"></p>
+        <div class="row"><button class="btn primary big" id="fight">⚔️ Lancer le combat</button><a class="btn ghost" href="#camera?mode=arene">Fuir</a></div>
+      </div>
+      <div class="cam-main"></div>
+    </div>
+  </div>`;
+  freeCam = freeCam || new CameraCoach({ quality: d.settings.camQuality, tolerance: d.settings.tolerance, voice: d.settings.voice });
+  freeCam.voice = d.settings.voice; freeCam.tolerance = d.settings.tolerance; freeCam.paused = false;
+  freeCam.attach(root.querySelector('.cam-main'));
+  const st = { hp: b.hp, running: false, done: false, combo: 0, good: 0, ok: 0, bad: 0, hold: 0, t0: 0, crits: 0, half: false };
+  const $ = (q) => root.querySelector(q);
+  const draw = () => {
+    const left = st.running ? b.secs - (Date.now() - st.t0) / 1000 : b.secs;
+    $('.hp-fill').style.width = `${Math.max(0, (st.hp / b.hp) * 100)}%`;
+    $('.hp-txt').textContent = `${Math.max(0, Math.ceil(st.hp))} / ${b.hp} PV`;
+    $('.timer').textContent = `⏱ ${mmss(Math.max(0, left))}`;
+    $('.timer').classList.toggle('low', st.running && left < 20);
+    $('.combo').textContent = `Combo ×${st.combo}`;
+    $('.combo').classList.toggle('hot', st.combo >= 3);
+  };
+  const float = (txt, cls = '') => {
+    const s = document.createElement('span'); s.className = `dmg ${cls}`; s.textContent = txt;
+    s.style.left = `${15 + Math.random() * 55}%`; $('.dmg-layer').appendChild(s); setTimeout(() => s.remove(), 1100);
+  };
+  const shake = () => { const f = $('.boss-face'); f.classList.remove('hit'); void f.offsetWidth; f.classList.add('hit'); };
+  const info = () => { $('#extip').innerHTML = `📍 ${esc(camTip(byId[exId].cam.tip))} <br>Dégâts ×${coefOf(exId).toFixed(1).replace('.', ',')} avec cet exercice.`; };
+  const hit = (q) => {
+    if (!st.running) return;
+    st.combo = q === 'bad' ? 0 : st.combo + 1; st[q] = (st[q] || 0) + 1;
+    camRep(d, { q, exId, arena: true });
+    if (q === 'bad') { st.hp = Math.min(b.hp, st.hp + 4); float('Raté ! +4 PV', 'miss'); }
+    else {
+      const dmg = damage(q, exId, st.combo); st.hp -= dmg; shake();
+      const crit = q === 'good' && st.combo >= 3;
+      float(crit ? `CRITIQUE −${dmg}` : `−${dmg}`, crit ? 'crit' : '');
+      if (crit && st.crits++ % 4 === 0) say('Coup critique !', { interrupt: false });
+    }
+    if (!st.half && st.hp <= b.hp / 2) { st.half = true; say('Il faiblit, continue !', { interrupt: false }); }
+    draw(); save();
+    if (st.hp <= 0) end(true);
+  };
+  const holdHit = (good) => {
+    const delta = good - st.hold; st.hold = good;
+    if (!st.running || delta <= 0) return;
+    const dmg = holdDamage(delta, exId); st.hp -= dmg; camHold(d, delta);
+    if (Math.random() < 0.3) float(`−${Math.round(dmg)}`);
+    draw(); if (st.hp <= 0) end(true);
+  };
+  const end = (win) => {
+    if (st.done) return;
+    st.done = true; st.running = false; clearInterval(fightTimer); delete window.__arena; document.body.classList.remove('fighting');
+    const secs = Math.round((Date.now() - st.t0) / 1000);
+    freeCam.stop();
+    if (win) {
+      const res = bossWin(d, b, secs); save(true);
+      say(`Victoire ! ${b.nom} est vaincu.`, { interrupt: true });
+      const nextB = BOSSES[bi + 1];
+      const m = modal(`<div class="victory" style="--b1:${b.c1};--b2:${b.c2}"><div class="em">🏆</div><h2>Victoire !</h2>
+        <p class="muted">${esc(b.nom)} vaincu en <b>${mmss(secs)}</b> · ${st.good} reps parfaites, ${st.ok} correctes, ${st.bad} ratées.</p>
+        <p class="big-xp">+${res.xp} XP</p>
+        ${res.to > res.from ? `<p><b>⬆️ Niveau ${res.to} !</b></p>` : ''}
+        ${res.first ? `<p>🎖️ Trophée gagné${nextB ? ` · <b>${esc(nextB.nom)}</b> débloqué` : ' · tu as vaincu tous les boss 👑'}</p>` : ''}
+        ${res.quests.map((q) => `<p class="small">✅ Quête : ${esc(q.label)} (+${q.xp} XP)</p>`).join('')}
+        <div class="row" style="justify-content:center">${nextB && res.first ? `<a class="btn primary" href="#camera?mode=arene&boss=${nextB.id}" data-close>Boss suivant →</a>` : ''}<a class="btn" href="#camera?mode=arene" data-close>Retour à l’Arène</a></div></div>`);
+      m.el.querySelectorAll('[data-close]').forEach((a) => a.addEventListener('click', () => m.close()));
+    } else {
+      save(true);
+      say('Le boss a résisté. Retente, tu vas l’avoir.', { interrupt: true });
+      const m = modal(`<div class="victory lose"><div class="em">${b.em}</div><h2>Le boss a résisté…</h2>
+        <p class="muted">Il lui restait <b>${Math.ceil(st.hp)} PV</b> sur ${b.hp}. Astuce : des reps propres et régulières font monter le combo, et un exercice plus dur frappe plus fort.</p>
+        <div class="row" style="justify-content:center"><button class="btn primary" data-a="retry">Revanche ⚔️</button><a class="btn" href="#camera?mode=arene" data-close>Retour à l’Arène</a></div></div>`);
+      m.el.querySelector('[data-a="retry"]').onclick = () => { m.close(); arenaPage(root, { ...query, ex: exId }); };
+      m.el.querySelectorAll('[data-close]').forEach((a) => a.addEventListener('click', () => m.close()));
+    }
+  };
+  const btn = $('#fight');
+  btn.onclick = async () => {
+    if (st.running || st.done) return;
+    btn.disabled = true; $('#ex').disabled = true;
+    if (!freeCam.running) await freeCam.start();
+    if (!freeCam.running && !window.__arenaTest) { btn.disabled = false; $('#ex').disabled = false; return; }
+    freeCam.reset?.();
+    freeCam.setExercise(exId, { onRep: (e) => hit(e.q || 'ok'), onHold: (e) => holdHit(e.good || 0) });
+    for (const n of [3, 2, 1]) { float(String(n), 'count'); say(String(n), { interrupt: true }); await sleep(900); }
+    say('Combat !', { interrupt: true });
+    st.running = true; st.t0 = Date.now(); btn.textContent = 'Combat en cours…'; document.body.classList.add('fighting');
+    window.__arena = { hit, holdHit };
+    fightTimer = setInterval(() => { draw(); if (b.secs - (Date.now() - st.t0) / 1000 <= 0) end(false); }, 250);
+  };
+  $('#ex').onchange = (e) => { exId = e.target.value; info(); };
+  info(); draw();
+}
+
 export function cameraPage(root, query = {}) {
+  if (query.mode === 'arene') return arenaPage(root, query);
+  clearInterval(fightTimer); delete window.__arena;
   const d = store.data;
   const list = EXERCICES.filter((e) => e.cam);
   let exId = query.ex && byId[query.ex]?.cam ? query.ex : list[0].id;
@@ -483,6 +661,7 @@ export function cameraPage(root, query = {}) {
     <div class="page">
       <div class="eyebrow">${icon('sparkle', 14)} Analyse en direct</div>
       <h1>Coach caméra</h1>
+      ${modeTabs('libre')}
       <p class="muted">Choisis un exercice, pose ton ${onMac ? 'Mac' : 'téléphone'} à 2–3 m, et fais tes répétitions : le coach compte, juge chaque rep et te corrige à voix haute. Tout est analysé <b>sur l’appareil</b>, aucune image n’est envoyée.</p>
       <div class="cam-page">
         <div class="cam-side card">
@@ -514,7 +693,7 @@ export function cameraPage(root, query = {}) {
       ${s.score != null ? `<div>Technique : <b>${Math.round(s.score * 100)} %</b></div>` : ''}
       ${s.top.filter((t) => t.msg).map((t) => `<div class="hint">⚠️ ${esc(t.msg)} (${byId[exId].type === 'hold' ? `${Math.round(t.n)} s` : `${t.n}×`})</div>`).join('')}</div>` : '';
   };
-  const setEx = () => { freeCam.setExercise(exId, { onRep: showSum, onHold: () => {} }); info(); showSum(); };
+  const setEx = () => { freeCam.setExercise(exId, { onRep: (e) => { camRep(d, { q: e?.q || 'ok', exId, arena: true }); save(); showSum(); }, onHold: () => {} }); info(); showSum(); };
   setEx();
   root.querySelector('#ex').onchange = (e) => { exId = e.target.value; setEx(); };
   root.querySelector('#tol').onchange = (e) => { d.settings.tolerance = e.target.value; freeCam.tolerance = e.target.value; save(); setEx(); };
@@ -638,6 +817,73 @@ async function bindPhone(root, msg) {
 }
 
 // ───────────── Réglages ─────────────
+// ───────────── Notifications du téléphone (version site) ─────────────
+const isPhone = () => matchMedia('(pointer: coarse)').matches || /iPhone|iPad|Android/i.test(navigator.userAgent);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const schedSig = (d) => JSON.stringify([[...d.settings.days].sort(), d.settings.time, +d.settings.remindBefore || 0]);
+const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+export const pushStale = (d) => WEB && d.meta?.push && d.meta.push.sig !== schedSig(d);
+async function currentSub() {
+  if (!pushSupported()) return null;
+  try { const reg = await navigator.serviceWorker.getRegistration(); return reg ? await reg.pushManager.getSubscription() : null; } catch (e) { return null; }
+}
+function pushCode(sub, d) {
+  return JSON.stringify({ v: 1, sub: sub.toJSON(), days: [...d.settings.days].sort(), time: d.settings.time, before: +d.settings.remindBefore || 0,
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Paris' });
+}
+async function pushBox(d) {
+  if (!isPhone()) return `<p class="muted">Les rappels arrivent <b>sur ton téléphone</b>, pas sur ce Mac : ouvre l’appli sur ton iPhone → Réglages → <b>Activer les notifications</b>.</p>`;
+  if (/iPhone|iPad/i.test(navigator.userAgent) && !isStandalone()) return `<div class="alert soft">${icon('phone', 16)} Installe d’abord l’appli : bouton <b>Partager</b> → <b>Sur l’écran d’accueil</b>, puis ouvre-la depuis l’icône. L’iPhone n’autorise les notifications que comme ça.</div>`;
+  if (!pushSupported()) return '<p class="muted">Ce téléphone ne permet pas les notifications d’applis web (iOS 16.4 minimum). Utilise le calendrier ci-dessous.</p>';
+  if (Notification.permission === 'denied') return '<div class="alert soft">Notifications refusées. Pour les autoriser : Réglages de l’iPhone → <b>Notifications</b> → <b>Coach</b> → Autoriser.</div>';
+  const sub = await currentSub();
+  if (!sub) return `<p class="muted">Reçois une notification <b>avant chaque séance</b> et <b>à l’heure pile</b>, même appli fermée et Mac éteint.</p>
+    <button class="btn primary" data-act="pushon">${icon('bell', 16)} Activer les notifications</button>`;
+  const stale = pushStale(d);
+  return `<p class="ok">${icon('check', 15)} Notifications autorisées sur ce téléphone.</p>
+    ${stale ? '<div class="alert soft">Tu as changé tes jours ou ton heure : <b>copie ton code</b> et renvoie-le pour mettre tes rappels à jour.</div>' : ''}
+    <details ${stale || !d.meta.push?.copied ? 'open' : ''}><summary>Mon code de rappels</summary>
+      <p class="small muted">Envoie ce code à Claude (colle-le dans votre conversation) : il l’enregistre sur ton GitHub et les rappels partent tout seuls. Sur ton Mac, tu peux aussi lancer <code>~/CoachSportif/rappels.sh</code>.</p>
+      <textarea id="pushcode" rows="3" readonly style="width:100%;font-size:12px">${esc(pushCode(sub, d))}</textarea>
+      <div class="row"><button class="btn sm primary" data-act="pushcopy">Copier le code</button></div>
+    </details>
+    <div class="row"><button class="btn sm" data-act="pushtest">${icon('bell', 14)} Notification de test</button><button class="btn sm ghost" data-act="pushoff">Désactiver</button></div>`;
+}
+async function bindPush(root, d, msg) {
+  const box = root.querySelector('#pushbox');
+  if (!box) return;
+  const draw = async () => { box.innerHTML = await pushBox(d); bind(); };
+  const bind = () => {
+    box.querySelector('[data-act="pushon"]')?.addEventListener('click', async () => {
+      try {
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') { msg('Notifications non autorisées'); return draw(); }
+        const reg = await navigator.serviceWorker.ready;
+        await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID_PUBLIC) });
+        d.meta.push = { sig: schedSig(d), at: new Date().toISOString(), copied: false };
+        save(true); msg('Notifications activées ✓'); draw();
+      } catch (e) { console.warn(e); msg('Activation impossible : ouvre l’appli depuis l’icône de l’écran d’accueil'); }
+    });
+    box.querySelector('[data-act="pushcopy"]')?.addEventListener('click', async () => {
+      const ta = box.querySelector('#pushcode');
+      try { await navigator.clipboard.writeText(ta.value); } catch (e) { ta.select(); document.execCommand?.('copy'); }
+      d.meta.push = { ...(d.meta.push || {}), sig: schedSig(d), copied: true };
+      save(true); msg('Code copié ✓ Envoie-le à Claude');
+    });
+    box.querySelector('[data-act="pushtest"]')?.addEventListener('click', async () => {
+      try { const reg = await navigator.serviceWorker.ready; await reg.showNotification('Coach Sportif', { body: 'Les notifications marchent 💪', icon: 'icon-192.png', tag: 'test' }); }
+      catch (e) { msg('Test impossible'); }
+    });
+    box.querySelector('[data-act="pushoff"]')?.addEventListener('click', async () => {
+      if (!(await ask('Désactiver les notifications sur ce téléphone ?', { ok: 'Désactiver' }))) return;
+      try { (await currentSub())?.unsubscribe(); } catch (e) { /* */ }
+      delete d.meta.push; save(true); draw();
+    });
+  };
+  draw();
+}
+
 export async function reglages(root, { editProfile }) {
   const d = store.data, s = d.settings, ctx = ctxFrom(d);
   let status = null;
@@ -670,7 +916,9 @@ export async function reglages(root, { editProfile }) {
       </form>
       <div class="card">
         <h3>${NOSERVER ? 'Rappels' : 'Notifications'}</h3>
-        ${NOSERVER ? `<p class="muted">Pour être prévenu sur ton téléphone avant chaque séance (même Mac éteint), ajoute tes séances à ton calendrier. Refais-le si tu changes tes jours ou ton heure.</p>
+        ${WEB ? `<div id="pushbox"></div><p class="muted small">Autre solution : ajoute tes séances à ton calendrier (alertes du calendrier). Refais-le si tu changes tes jours ou ton heure.</p>
+          <p class="muted">Prochaine séance : ${nx ? nx.toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '—'}</p>`
+        : NOSERVER ? `<p class="muted">Pour être prévenu sur ton téléphone avant chaque séance (même Mac éteint), ajoute tes séances à ton calendrier. Refais-le si tu changes tes jours ou ton heure.</p>
           <p class="muted">Prochaine séance : ${nx ? nx.toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '—'}</p>`
           : status ? `<p>Service de rappels : <b class="${status.scheduler ? 'ok' : 'ko'}">${status.scheduler ? 'actif ✓' : 'inactif'}</b>${status.agent ? ' · démarre automatiquement avec ton Mac ✓' : ' · <span class="ko">non installé au démarrage (lance install.sh)</span>'}</p>
           <p class="muted">Prochaine séance : ${nx ? nx.toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '—'}</p>`
@@ -718,6 +966,7 @@ export async function reglages(root, { editProfile }) {
   const msg = toast;
   root.querySelector('[data-act="edit"]').onclick = editProfile;
   bindPhone(root, msg);
+  if (WEB) bindPush(root, d, msg);
   root.querySelectorAll('.choice input').forEach((i) => i.onchange = () => i.closest('.choice').classList.toggle('on', i.checked));
   root.querySelector('#plan').onsubmit = (e) => {
     e.preventDefault();
@@ -727,7 +976,7 @@ export async function reglages(root, { editProfile }) {
     Object.assign(s, { days, time: fd.get('time'), duration: +fd.get('duration'), remindBefore: +fd.get('remindBefore'), insistent: !!fd.get('insistent'), nudge: !!fd.get('nudge') });
     s.hydration = { enabled: !!fd.get('hyd'), start: fd.get('hstart'), end: fd.get('hend'), every: +fd.get('hevery') };
     d.profile.joursSemaine = days.length;
-    save(true); msg('Planning enregistré ✓'); reglages(root, { editProfile });
+    save(true); msg(pushStale(d) ? 'Planning enregistré ✓ Renvoie ton code de rappels' : 'Planning enregistré ✓'); reglages(root, { editProfile });
   };
   root.querySelector('#coachf').onsubmit = (e) => {
     e.preventDefault();

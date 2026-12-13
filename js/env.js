@@ -9,6 +9,8 @@ export const CAN_CAM = !CLOUD;
 export const LOCAL_URL = 'http://127.0.0.1:8787/';
 export const CLOUD_URL = 'https://claude.ai/artifact/COACH_ARTIFACT_ID';
 export const WEB_URL = '';
+// Notifications du téléphone (version site) : envoyées par une tâche automatique GitHub
+export const VAPID_PUBLIC = 'BKpxqfEnlecST7Ju4691fCWPZEDYeVfV9l7WQ7JdyTHvBKzgAQ4alRAyOuAteSXeIQtWLDIGDcrRmPHT5CyE49g';
 
 /** Une capacité de la page Claude (db, user, downloads…), ou null. */
 export async function cap(name, ms = 20000) {
