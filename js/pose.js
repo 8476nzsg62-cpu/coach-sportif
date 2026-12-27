@@ -9,10 +9,10 @@ const MODELS = {
   full: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
 };
 
-let lmPromise = null;
+const lmCache = {};
 export function loadLandmarker(quality = 'full') {
-  if (!lmPromise) {
-    lmPromise = (async () => {
+  if (!lmCache[quality]) {
+    lmCache[quality] = (async () => {
       const { PoseLandmarker, FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
       const fileset = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
       const make = (delegate) => PoseLandmarker.createFromOptions(fileset, {
@@ -22,9 +22,9 @@ export function loadLandmarker(quality = 'full') {
       });
       try { return await make('GPU'); } catch (e) { console.warn('GPU indisponible, passage CPU', e); return await make('CPU'); }
     })();
-    lmPromise.catch(() => { lmPromise = null; });
+    lmCache[quality].catch(() => { delete lmCache[quality]; });
   }
-  return lmPromise;
+  return lmCache[quality];
 }
 
 // ───────────── Géométrie ─────────────
@@ -33,7 +33,8 @@ const J = {
   hip: [23, 24], knee: [25, 26], ankle: [27, 28], heel: [29, 30], foot: [31, 32],
 };
 const NOMS = { shoulder: 'épaules', elbow: 'coudes', wrist: 'poignets', hip: 'hanches', knee: 'genoux', ankle: 'chevilles' };
-const APPAREIL = /Mac/.test(navigator.platform || '') && !(navigator.maxTouchPoints > 1) ? 'le Mac' : 'le téléphone';
+export const SUR_MAC = /Mac/.test(navigator.platform || '') && !(navigator.maxTouchPoints > 1);
+const APPAREIL = SUR_MAC ? 'le Mac' : 'le téléphone';
 const deg = (r) => (r * 180) / Math.PI;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function ang3(a, b, c) {
@@ -65,11 +66,15 @@ function features(lm2d, lmW, ar) {
   const ms = mid(ls, rs), mh = mid(lh, rh);
   const torso = dist2(ms, mh) || 1e-6;
   f.span = dist2(ls, rs) / torso;
-  f.view = f.span > 0.5 ? 'face' : f.span < 0.33 ? 'profil' : '3/4';
+  // Orientation : largeur des épaules à l'image, départagée par la profondeur (0° = de face, 90° = de profil)
+  const ex3 = Math.abs(W(11).x - W(12).x) + Math.abs(W(23).x - W(24).x), ez3 = Math.abs(W(11).z - W(12).z) + Math.abs(W(23).z - W(24).z);
+  f.tour = deg(Math.atan2(ez3, ex3 || 1e-6));
+  f.view = f.span > 0.5 ? (f.tour > 52 ? '3/4' : 'face') : f.span < 0.33 ? 'profil' : '3/4';
   f.ms = ms; f.mh = mh; f.torso = torso;
   f.torsoLean = leanFromVertical(mh, ms);
   f.vis = (name, s) => { const i = Array.isArray(J[name]) ? J[name][s] : J[name]; return lm2d[i].visibility ?? 1; };
   f.idx = (name, s) => (Array.isArray(J[name]) ? J[name][s] : J[name]);
+  f.sol = Math.max(P(27).y, P(28).y); f.haut = f.sol - mh.y; // hauteur des hanches au-dessus du pied le plus bas
   // Angles par côté (0 = gauche, 1 = droite). De profil, le mouvement est dans le plan de l'image :
   // l'angle vu à l'image est plus fiable que la profondeur devinée par le modèle, on lui donne plus de poids.
   const w2 = clamp((0.55 - f.span) / 0.25, 0, 1) * 0.7;
@@ -114,8 +119,9 @@ const COMMUNES = {
 export const ANALYZERS = {
   squat: {
     nom: 'Squat', mesure: 'Genou', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee', 'ankle'],
-    dir: 'down', rest: 155, start: 142, work: 100, eccFirst: true,
-    metric: (f, s) => (f.view === 'face' ? (f.knee[0] + f.knee[1]) / 2 : f.knee[s]),
+    dir: 'down', rest: 155, start: 142, work: 100, eccFirst: true, descend: 0.1,
+    pose: (f) => f.torsoLean < 50 && f.haut > 0.5 * f.torso,
+    metric: (f, s, cal, P) => (P.uneJambe ? Math.min(...f.knee) : f.view === 'face' ? (f.knee[0] + f.knee[1]) / 2 : f.knee[s]),
     frame(f, s, m, P) {
       const out = [];
       if (f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 56)) out.push('buste');
@@ -135,8 +141,10 @@ export const ANALYZERS = {
   },
   lunge: {
     nom: 'Fente', mesure: 'Genou', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee', 'ankle'],
-    dir: 'down', rest: 150, start: 138, work: 105, eccFirst: true,
-    metric: (f) => Math.min(f.knee[0], f.knee[1]),
+    dir: 'down', rest: 150, start: 138, work: 105, eccFirst: true, descend: 0.1,
+    pose: (f) => f.torsoLean < 45 && f.haut > 0.5 * f.torso,
+    // squat bulgare : le pied arrière est surélevé et son genou toujours plié, on suit la jambe posée au sol
+    metric: (f, s, cal, P) => (P.bulgare ? f.knee[f.P(27).y > f.P(28).y ? 0 : 1] : Math.min(f.knee[0], f.knee[1])),
     frame(f, s, m, P) { return f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 35) ? ['buste'] : []; },
     end(r, P) { return r.ecc < (P.minEcc || 1.25) ? ['tempo'] : []; },
     faults: {
@@ -148,6 +156,7 @@ export const ANALYZERS = {
   rdl: {
     nom: 'Charnière de hanche', mesure: 'Hanche', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee'],
     dir: 'down', rest: 160, start: 150, work: 115, eccFirst: true,
+    pose: (f) => f.torsoLean < 45,
     metric: (f, s) => f.hipK[s],
     frame(f, s, m) { return m < 145 && f.knee[s] < 122 ? ['genoux'] : []; },
     end(r, P) { return r.ecc < (P.minEcc || 1.5) ? ['tempo'] : []; },
@@ -160,6 +169,7 @@ export const ANALYZERS = {
   bridge: {
     nom: 'Pont / hip thrust', mesure: 'Hanche', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee'],
     dir: 'up', rest: 143, start: 147, work: 164, eccFirst: false,
+    pose: (f) => f.torsoLean > 35,
     setup(P) { if (P.thrust) { this.rest = 135; this.start = 145; } },
     metric: (f, s) => f.hipK[s],
     frame(f, s, m) {
@@ -186,6 +196,7 @@ export const ANALYZERS = {
   pushup: {
     nom: 'Pompes', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip', 'ankle'],
     dir: 'down', rest: 148, start: 135, work: 95, eccFirst: true,
+    pose: (f, P) => P.mur || f.torsoLean > (P.incline ? 14 : 28), // debout, plier les bras n'est pas une pompe
     setup(P) { if (P.knees) this.needs = ['shoulder', 'elbow', 'wrist', 'hip', 'knee']; },
     metric: (f, s) => f.elbow[s],
     frame(f, s, m, P) {
@@ -206,6 +217,7 @@ export const ANALYZERS = {
   row: {
     nom: 'Rowing', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
     dir: 'down', rest: 145, start: 130, work: 90, eccFirst: false,
+    pose: (f, P) => !P.hinge || f.torsoLean > 18,
     metric: (f, s) => f.elbow[s],
     frame(f, s, m, P) {
       if (P.hinge) return f.torsoLean < (P.minLean || 30) - 5 ? ['penche'] : [];
@@ -246,6 +258,7 @@ export const ANALYZERS = {
   pike: {
     nom: 'Pompes piquées', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
     dir: 'down', rest: 150, start: 135, work: 105, eccFirst: true,
+    pose: (f) => f.ms.y > f.mh.y - 0.55 * f.torso,
     metric: (f, s) => f.elbow[s],
     frame(f, s) { return f.vis('ankle', s) > 0.4 && f.hipA[s] > 135 ? ['hanches'] : []; },
     end(r) { return r.ecc < 1.25 ? ['tempo'] : []; },
@@ -280,7 +293,12 @@ export const ANALYZERS = {
   curl: {
     nom: 'Curl biceps', mesure: 'Coude', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
     dir: 'down', rest: 135, start: 118, work: 75, near: 18, eccFirst: false,
-    metric: (f, s, cal) => (f.view === 'profil' ? f.elbow[s] : (curlAngle(f, 0, cal) + curlAngle(f, 1, cal)) / 2),
+    // chaque bras est suivi : deux bras ensemble = 1 répétition, un bras après l'autre = une moitié chacun
+    metric: (f, s, cal) => {
+      if (f.view === 'profil') { f.bras = null; return f.elbow[s]; }
+      f.bras = [curlAngle(f, 0, cal), curlAngle(f, 1, cal)];
+      return Math.min(...f.bras);
+    },
     frame(f, s, m) {
       const arm = f.view === 'profil' ? f.arm2[s] : Math.min(f.arm3[0], f.arm3[1]);
       return m < 110 && arm > 45 ? ['coudes'] : [];
@@ -338,6 +356,7 @@ const CONNECTIONS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23],
 export class CameraCoach {
   constructor(opts = {}) {
     this.opts = opts;
+    this.placer = false; this.cadreFait = false;
     this.el = document.createElement('div');
     this.el.className = 'cam';
     this.el.innerHTML = `
@@ -349,6 +368,7 @@ export class CameraCoach {
           <div class="cam-status">Caméra éteinte</div>
         </div>
         <div class="cam-cue"></div>
+        <div class="cam-place" hidden></div>
         <div class="cam-overlay"></div>
       </div>
       <div class="cam-bar">
@@ -367,6 +387,8 @@ export class CameraCoach {
     this.$reps = this.el.querySelector('.cam-reps');
     this.$angle = this.el.querySelector('.cam-angle');
     this.$score = this.el.querySelector('.cam-score');
+    this.$place = this.el.querySelector('.cam-place');
+    this.$place.onclick = () => this.finPlacement();
     this.running = false;
     this.paused = false;
     this.tolerance = opts.tolerance || 'normal';
@@ -403,10 +425,11 @@ export class CameraCoach {
   }
 
   reset() {
-    this.st = { phase: 'idle', rep: null, base: null };
+    this.st = { phase: 'idle', rep: null, base: null, haut: null, leg: null };
+
     this.count = 0; this.partials = 0; this.reps = []; this.faultCount = {};
     this.holdGood = 0; this.holdTotal = 0; this.lastT = null;
-    this.goodStreak = 0; this.readyAt = 0; this.targetFired = false; this.announcedReady = false;
+    this.goodStreak = 0; this.half = 0; this.hist = []; this.vue = null; this.vueDepuis = null; this.perdu = null; this.readyAt = 0; this.targetFired = false; this.announcedReady = false;
     this.smooth = {}; this.samples = {}; this.cal = []; this.missingSince = null; this.viewWarnAt = 0;
     this.sideLock = null; this.sideSince = null; this.badSince = null; this.angleAt = 0;
     if (this.$angle) this.$angle.textContent = '';
@@ -438,7 +461,7 @@ export class CameraCoach {
     this.status('Chargement du modèle de détection…');
     try {
       const [lm, stream] = await Promise.all([
-        loadLandmarker(this.opts.quality || 'full'),
+        loadLandmarker(this.leger ? 'lite' : this.opts.quality || 'full'),
         navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false }),
       ]);
       this.lm = lm; this.stream = stream;
@@ -482,8 +505,20 @@ export class CameraCoach {
     }
     if (this.canvas.width !== v.videoWidth) { this.canvas.width = v.videoWidth; this.canvas.height = v.videoHeight; }
     let res;
-    try { res = this.lm.detectForVideo(v, performance.now()); } catch (e) { return; }
-    this.process(res, performance.now() / 1000);
+    const t0 = performance.now();
+    try { res = this.lm.detectForVideo(v, t0); } catch (e) { return; }
+    this.allure(performance.now() - t0);
+    this.process(res, t0 / 1000);
+  }
+
+  /** Appareil trop lent pour le modèle précis (moins de ~9 images/s) : on passe au modèle léger, sans couper la caméra. */
+  allure(ms) {
+    const m = (this.ms = this.ms || []); m.push(ms);
+    if (m.length < 45) return;
+    const med = m.slice(15).sort((a, b) => a - b)[15]; this.ms = [];
+    if (med < 110 || this.leger || (this.opts.quality || 'full') === 'lite') return;
+    this.leger = true;
+    loadLandmarker('lite').then((lm) => { this.lm = lm; }).catch(() => {});
   }
 
   /** Filtre : médiane sur ~0,15 s (élimine les sauts d'une image) puis lissage indépendant du nombre d'images/s. */
@@ -494,6 +529,44 @@ export class CameraCoach {
     const med = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
     const prev = this.smooth[key];
     return (this.smooth[key] = prev == null ? med : prev + (1 - Math.exp(-(dt || 0.033) / tau)) * (med - prev));
+  }
+
+  seuils() {
+    const { REST, START, WORK } = this.lim, h = this.st.haut;
+    if (h == null || h - 5 >= REST) return { REST, START };
+    const r = Math.max(h - 5, WORK + 0.45 * (REST - WORK));
+    return { REST: r, START: Math.min(START, r - 9) };
+  }
+
+  /** Après l'animation de placement : guide jusqu'à ce que tout le corps soit bien cadré. */
+  verifier() { this.placer = true; this.cadreFait = false; this.cadreOk = 0; this.cadreMal = null; this.bandeau('Mets-toi en place, je vérifie…'); }
+  finPlacement() { this.placer = false; clearTimeout(this.placeT); this.$place.hidden = true; }
+  bandeau(txt, ok) {
+    if (this.$place.textContent !== txt) this.$place.textContent = txt;
+    this.$place.dataset.ok = ok ? '1' : ''; this.$place.hidden = false;
+    if (ok) { clearTimeout(this.placeT); this.placeT = setTimeout(() => this.finPlacement(), 1600); }
+  }
+  conseil(txt) { if (this.placer && !this.cadreFait) this.bandeau(txt); }
+
+  /** Contrôle du cadrage pendant la mise en place : corps entier, bonne distance, bonne orientation. */
+  cadrage(f, s, lm, t) {
+    if (!this.placer || this.cadreFait) return;
+    const a = this.a, vus = (n) => (a.both ? Math.min(f.vis(n, 0), f.vis(n, 1)) : Math.max(f.vis(n, 0), f.vis(n, 1)));
+    const pts = [0, ...a.needs.flatMap((n) => J[n])].map((i) => lm[i]);
+    const x0 = Math.min(...pts.map((p) => p.x)), x1 = Math.max(...pts.map((p) => p.x)), y0 = Math.min(...pts.map((p) => p.y)), y1 = Math.max(...pts.map((p) => p.y));
+    const couche = f.torsoLean > 55, taille = Math.max(x1 - x0, y1 - y0), manque = a.needs.filter((n) => vus(n) < 0.5);
+    let txt = '';
+    if (x1 - x0 > 0.96 || y1 - y0 > 0.96) txt = 'Tu es trop près : recule un peu.';
+    else if (y1 > 1) txt = `Le bas de ton corps sort de l’image : recule ou incline ${APPAREIL} vers le bas.`;
+    else if (y0 < 0.01) txt = `Ta tête sort de l’image : recule ou incline ${APPAREIL} vers le haut.`;
+    else if (x0 < 0.01 || x1 > 0.99) txt = 'Tu sors sur le côté : recentre-toi.';
+    else if (taille < 0.28) txt = 'Tu es trop loin : rapproche-toi.';
+    else if (manque.length) txt = `Je ne vois pas bien tes ${manque.map((m) => NOMS[m]).join(' et ')} : dégage la vue ou allume la lumière.`;
+    else if (a.view === 'profil' && f.view === 'face' && f.tour < 40) txt = couche ? `Tourne-toi : ton corps doit être en travers de l’image, pas pointé vers ${APPAREIL}.` : `Tourne-toi d’un quart de tour : ${APPAREIL} doit te voir de côté.`;
+    else if (a.view === 'face' && f.view === 'profil') txt = `Tourne-toi face à ${APPAREIL}.`;
+    if (txt) { this.cadreOk = 0; this.cadreMal = this.cadreMal ?? t; if (t - this.cadreMal > 0.4) this.bandeau(txt); return; }
+    this.cadreMal = null; this.cadreOk = this.cadreOk || t;
+    if (t - this.cadreOk > 0.9) { this.cadreFait = true; this.bandeau('Parfait, je te vois bien ✔', true); }
   }
 
   /** Côté analysé : gardé pendant toute la répétition (en changer en plein mouvement faussait le compte). */
@@ -514,13 +587,25 @@ export class CameraCoach {
     const lm = res?.landmarks?.[0], lw = res?.worldLandmarks?.[0];
     const dt = this.lastT ? Math.min(0.2, t - this.lastT) : 0;
     this.lastT = t;
-    if (!lm || !lw) { this.status('Je ne te vois pas : place-toi dans le champ', 'warn'); return; }
+    if (!lm || !lw) {
+      this.perdu = this.perdu ?? t;
+      // un trou d'une fraction de seconde ne casse pas la répétition en cours
+      if (t - this.perdu > 0.6) { this.status('Je ne te vois pas : place-toi dans le champ', 'warn'); this.conseil('Je ne te vois pas : mets-toi à la place montrée.'); }
+      if (t - this.perdu > 1.5) { this.st.phase = 'idle'; this.st.rep = null; this.sideLock = null; this.smooth = {}; this.samples = {}; }
+      return;
+    }
+    this.perdu = null;
     const a = this.a;
     if (!a) { this.draw(lm, []); this.status('Analyse non disponible pour cet exercice', ''); return; }
 
     const ar = this.canvas.width / this.canvas.height || 16 / 9;
     const f = features(lm, lw, ar);
+    // l'orientation ne change pas en plein mouvement, ni sur une seule image : sinon la mesure sauterait
+    if (this.vue == null || f.view === this.vue) { this.vue = f.view; this.vueDepuis = null; }
+    else if (this.st.phase !== 'moving' && t - (this.vueDepuis = this.vueDepuis ?? t) > 0.35) { this.vue = f.view; this.vueDepuis = null; }
+    f.view = this.vue;
     const s = this.pickSide(f, a.needs, t);
+    this.cadrage(f, s, lm, t);
     // Visibilité
     const missing = a.needs.filter((n) => (a.both ? Math.min(f.vis(n, 0), f.vis(n, 1)) : f.vis(n, s)) < (n === 'wrist' ? 0.35 : 0.45));
     if (missing.length) {
@@ -535,7 +620,7 @@ export class CameraCoach {
     }
     this.missingSince = null;
     // Orientation
-    if (a.view === 'profil' && f.view === 'face' && this.ex.cam.a !== 'squat' && this.st.phase !== 'moving') {
+    if (a.view === 'profil' && f.view === 'face' && f.tour < 35 && this.ex.cam.a !== 'squat' && this.st.phase !== 'moving') {
       if (t - this.viewWarnAt > 1.2) this.status('Tourne-toi de PROFIL par rapport à la caméra', 'warn');
       this.draw(lm, []);
       return;
@@ -548,17 +633,28 @@ export class CameraCoach {
 
     if (a.kind === 'hold') return this.processHold(f, s, lm, t, dt);
 
-    const m = this.filter('m', a.metric(f, s, this.cal), t, dt);
+    const m = this.filter('m', a.metric(f, s, this.cal, this.P), t, dt);
     const lean = this.filter('lean', f.torsoLean, t, dt);
-    const { d, REST, START, WORK, NEAR } = this.lim;
+    const { d, WORK, NEAR } = this.lim;
     const v = m * d;
     const st = this.st;
+    // Seuils personnels : si tu ne tends pas complètement (souplesse, angle de la caméra), le départ s'adapte à toi.
+    const { REST, START } = this.seuils();
+    if (f.bras) f.bras = f.bras.map((x, i) => this.filter('b' + i, x, t, dt) * d);
+    if (a.descend) f.haut = this.filter('haut', f.haut, t, dt);
+    const enPose = !a.pose || a.pose(f, this.P);
     let frameFaults = [];
     if (t - this.angleAt > 0.15) { this.angleAt = t; this.$angle.textContent = `${a.mesure} ${Math.round(m)}° · objectif ${Math.round(a.work)}°`; }
-    const newRep = (debut = t) => ({ t0: t, debut, peak: v, peakRaw: m, tPeak: t, ref: v, back: v, holdWork: 0, frames: 0, ft: {}, leanMin: lean, leanMax: lean });
+    const newRep = (debut = t) => ({ t0: t, debut, peak: v, peakRaw: m, tPeak: t, ref: v, back: v, holdWork: 0, chute: 0, pieds: [f.P(27), f.P(28)], pas: [0, 0], bras: [0, 1].map(() => Infinity), frames: 0, ft: {}, leanMin: lean, leanMax: lean });
 
     if (st.phase === 'idle') {
-      if (v >= REST) { st.phase = 'ready'; this.readyAt = t; a.onReady?.(f, st); }
+      // départ : soit la position complète, soit une position tenue sans bouger, assez loin du bas du mouvement
+      this.hist = this.hist.filter((h) => t - h.t < 0.8); this.hist.push({ t, v });
+      const vs = this.hist.map((h) => h.v).sort((x, y) => x - y), n = vs.length - 1;
+      const calme = t - this.hist[0].t > 0.6 && vs[Math.round(n * 0.85)] - vs[Math.round(n * 0.15)] < 7;
+      if (enPose && (v >= this.lim.REST || (calme && v >= WORK + 0.5 * (this.lim.REST - WORK)))) {
+        st.phase = 'ready'; st.haut = v; st.leg = f.haut; this.readyAt = t; this.hist = []; a.onReady?.(f, st);
+      }
       this.status('Mets-toi en position de départ', '');
     } else if (st.phase === 'ready') {
       if (!this.announcedReady) {
@@ -566,6 +662,10 @@ export class CameraCoach {
         this.status('Je te vois ✔ Tu peux commencer', 'good');
       }
       st.top = Math.max(st.top ?? v, v);
+      st.haut = Math.max(st.haut ?? v, v);
+      st.leg = st.leg == null || v > st.haut - 8 ? f.haut : st.leg;
+      if (!enPose && v >= START) { st.phase = 'idle'; st.top = null; }
+      else
       if (v > st.top - 6) st.leftTop = t;
       if (v < START) {
         st.phase = 'moving';
@@ -584,6 +684,9 @@ export class CameraCoach {
       // la pause en bas (ou en haut) ne compte pas dans la vitesse
       if (a.eccFirst ? v < r.ref - 4 : v < r.peak + 4) { r.tPeak = t; r.ref = v; }
       if (v <= WORK) r.holdWork += dt;
+      if (a.descend && st.leg) r.chute = Math.max(r.chute, 1 - f.haut / st.leg);
+      if (a.descend) r.pas = r.pas.map((x, i) => Math.max(x, dist2(f.P(27 + i), r.pieds[i]) / (st.leg || f.torso)));
+      if (f.bras) r.bras = r.bras.map((x, i) => Math.min(x, f.bras[i]));
       r.leanMin = Math.min(r.leanMin, lean); r.leanMax = Math.max(r.leanMax, lean);
       frameFaults = a.frame ? a.frame(f, s, m, this.P, st) : [];
       for (const k of frameFaults) r.ft[k] = (r.ft[k] || 0) + dt;
@@ -605,10 +708,12 @@ export class CameraCoach {
   }
 
   finishRep(r, t, f, s, retour = false) {
-    const a = this.a, { REST, WORK, NEAR } = this.lim;
+    const a = this.a, { WORK, NEAR } = this.lim, { REST } = this.seuils();
     const dur = t - r.t0;
     // petit ajustement de position : ce n'est pas une répétition ratée, on n'en parle pas
     if (dur < 0.4 || REST - r.peak < 0.5 * (REST - WORK)) return;
+    // marcher plie les genoux sans faire descendre les hanches, ou en déplaçant les deux pieds : ce n'est pas une répétition
+    if (a.descend && (r.chute < a.descend || Math.min(...r.pas) > 0.22)) return;
     r.reached = r.peak <= NEAR;
     r.t1 = t;
     r.leanRange = r.leanMax - r.leanMin;
@@ -625,6 +730,12 @@ export class CameraCoach {
     else if (faults.some((k) => !a.faults[k]?.minor)) q = 'bad';
     else if (faults.length) q = 'ok';
     else q = 'good';
+    // un seul bras a travaillé : c'est une demi-répétition, on attend l'autre bras
+    if (r.reached && Number.isFinite(r.bras[0]) && Math.max(...r.bras) > NEAR + 0.5 * (REST - NEAR)) {
+      const bras = r.bras[0] < r.bras[1] ? 1 : 2;
+      if (this.half !== 3 - bras) { this.half = bras; this.cue('Un bras ✔ Au tour de l’autre', 'good'); return; }
+    }
+    this.half = 0;
     for (const k of faults) this.faultCount[k] = (this.faultCount[k] || 0) + 1;
     const counted = r.reached;
     if (counted) this.count++; else this.partials++;
@@ -654,6 +765,7 @@ export class CameraCoach {
     if (this.partials >= 3 && this.count === 0 && this.tolerance !== 'tolerant') {
       this.cue('Aucune rep validée : descends plus, ou passe la tolérance sur « Tolérant » si la caméra est mal placée.', 'warn');
     }
+    if (this.placer && counted) this.finPlacement();
     this.onRep?.({ count: this.count, q, faults, summary: sm });
   }
 

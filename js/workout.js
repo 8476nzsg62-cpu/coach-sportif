@@ -5,7 +5,8 @@ import { byId, PATTERNS, ZONES, EQUIPEMENT } from './exercises.js';
 import { buildSession, applyProgression, dateStr, nextSessionKey, TEMPLATES } from './program.js';
 import { beepEnd, beepRest, keepSoundReady, keepAwake } from './coach.js';
 import { CameraCoach } from './pose.js';
-import { secureCamBox, camTip, ask } from './views.js';
+import { secureCamBox, ask } from './views.js';
+import { placement } from './placement.js';
 import { CAN_CAM } from './env.js';
 import { icon } from './icons.js';
 import { updateRank, rankBadge, rankById, rankInfo, records } from './rank.js';
@@ -340,7 +341,7 @@ function stepSet(step) {
       </div>
       <div class="row"><button class="btn primary big" data-act="done" data-primary>Série terminée ✓ <kbd>espace</kbd></button></div>`}
     <div class="row">
-      ${hasCam ? `<button class="btn ${camOn ? 'on' : ''}" data-act="cam">📷 Coach caméra : ${camOn ? 'ON' : 'OFF'}</button>` : '<span class="muted small">📷 Pas d’analyse caméra pour cet exercice</span>'}
+      ${hasCam ? `<button class="btn" data-act="place">📍 Où me placer</button><button class="btn ${camOn ? 'on' : ''}" data-act="cam">📷 Coach caméra : ${camOn ? 'ON' : 'OFF'}</button>` : '<span class="muted small">📷 Pas d’analyse caméra pour cet exercice</span>'}
       <button class="btn ghost sm" data-act="skipset">Passer la série</button>
     </div>
     </div>`, { withCam: hasCam && camOn });
@@ -349,7 +350,7 @@ function stepSet(step) {
   // Caméra
   if (hasCam && camOn) {
     attachCam(false);
-    W.root.querySelector('.wk-cam-tip').textContent = `📍 ${camTip(ex.cam.tip)}`;
+    W.root.querySelector('.wk-cam-tip').textContent = '📍 Pour revoir où te mettre : bouton « Où me placer ».';
     cam.setExercise(ex.id, {
       target: step.target, side: !!ex.side,
       onRep: ({ count, q }) => {
@@ -367,8 +368,23 @@ function stepSet(step) {
       onHold: () => {},
     });
   }
+  // Animation « où poser le téléphone, où te mettre » : à la première série de chaque exercice filmable
+  const montrer = async () => {
+    const root = W.root, r = await placement(ex.id);
+    if (!W || W.session.steps[W.idx] !== step || !root.isConnected) return;
+    (W.places = W.places || {})[ex.id] = true;
+    if (r === 'sans') { W.sansCam = true; if (store.data.settings.camOn) { store.data.settings.camOn = false; save(); cam?.stop(); clearTimers(); stepSet(step); } return; }
+    if (r !== 'ok') return;
+    W.sansCam = false; W.verif = true;
+    if (!store.data.settings.camOn) { store.data.settings.camOn = true; save(); }
+    if (!camOn) { clearTimers(); stepSet(step); } else verif();
+  };
+  const verif = () => { if (W.verif && hasCam && camOn && cam) { W.verif = false; cam.paused = false; cam.verifier(); } };
+  verif();
+  W.root.querySelector('[data-act="place"]')?.addEventListener('click', montrer);
+  if (hasCam && !W.sansCam && !W.places?.[ex.id] && step.set === 1 && !entry?.sets.length) { if (camOn && cam) cam.paused = true; montrer().then(() => { if (cam && W?.session.steps[W.idx] === step) cam.paused = false; }); }
   W.root.querySelector('[data-act="cam"]')?.addEventListener('click', () => {
-    store.data.settings.camOn = !camOn; save();
+    store.data.settings.camOn = !camOn; W.sansCam = camOn; save();
     if (!store.data.settings.camOn && cam) cam.stop();
     clearTimers();
     stepSet(step);

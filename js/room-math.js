@@ -59,7 +59,7 @@ export function collision(room, box, js) {
   }
   return null;
 }
-function coupe(a, b, box) { // le segment a→b traverse-t-il un meuble ?
+export function coupe(a, b, box) { // le segment a→b traverse-t-il un meuble ?
   for (const q of box) {
     let t0 = .005, t1 = .985, ok = true;
     for (let i = 0; i < 3 && ok; i++) {

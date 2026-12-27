@@ -95,7 +95,7 @@ export const EXERCICES = [
     needs: ['chaise|lit'], avoid: ['genoux'], muscles: 'Quadriceps, fessiers, équilibre',
     how: ['Debout devant la chaise sur une jambe, l’autre tendue devant.', 'Descends lentement sur une jambe jusqu’à toucher la chaise, puis remonte sans élan.'],
     cues: ['Genou dans l’axe du pied', 'Bras devant pour l’équilibre'], erreurs: ['Se laisser tomber', 'Prendre de l’élan'],
-    cam: { a: 'squat', view: 'profil', p: { work: 105 }, tip: 'De profil, corps entier visible.' },
+    cam: { a: 'squat', view: 'profil', p: { work: 105, uneJambe: true }, tip: 'De profil, corps entier visible.' },
     demo: yt('box pistol squat'),
   },
 
@@ -131,7 +131,7 @@ export const EXERCICES = [
     needs: ['chaise|lit'], muscles: 'Quadriceps, fessiers (l’un des meilleurs exos sans matériel)',
     how: ['Dos au lit/à la chaise, pose le dessus du pied arrière dessus.', 'Pied avant assez loin devant.', 'Descends en 3 s jusqu’à ce que la cuisse avant soit parallèle au sol, remonte.'],
     cues: ['Léger penché du buste = plus de fessiers', 'Genou avant stable', 'Hanches de face'], erreurs: ['Pied avant trop proche', 'Rebondir en bas'],
-    cam: { a: 'lunge', view: 'profil', p: { work: 105, lean: 45 }, tip: 'De profil, corps entier visible.' },
+    cam: { a: 'lunge', view: 'profil', p: { work: 105, lean: 45, bulgare: true }, tip: 'De profil, corps entier visible.' },
     demo: yt('squat bulgare technique'),
   },
   {
@@ -140,14 +140,14 @@ export const EXERCICES = [
     how: ['Comme le squat bulgare, avec le sac à dos sur le dos ou une charge dans chaque main.'],
     cues: ['Même technique qu’à vide', 'Ajoute du poids seulement si la technique est parfaite'], erreurs: ['Charge qui fait pencher le buste'],
     charge: 'Sac à dos 5 → 15 kg, ou cabas dans chaque main.',
-    cam: { a: 'lunge', view: 'profil', p: { work: 105, lean: 45 }, tip: 'De profil, corps entier visible.' },
+    cam: { a: 'lunge', view: 'profil', p: { work: 105, lean: 45, bulgare: true }, tip: 'De profil, corps entier visible.' },
     demo: yt('squat bulgare haltères'),
   },
   {
     id: 'fe_bulgare_tempo', nom: 'Squat bulgare chargé tempo 4 s + pause', pattern: 'lunge', lvl: 6, type: 'reps', range: [6, 10], side: true, tempo: '4-2-1',
     needs: ['chaise|lit', 'bouteilles|cabas|sac|pack'], muscles: 'Quadriceps, fessiers',
     how: ['Descente en 4 s, 2 s de pause en bas, remontée contrôlée.'], cues: ['Pas de rebond'], erreurs: ['Raccourcir le tempo'],
-    cam: { a: 'lunge', view: 'profil', p: { work: 105, lean: 45, minEcc: 3 }, tip: 'De profil.' },
+    cam: { a: 'lunge', view: 'profil', p: { work: 105, lean: 45, minEcc: 3, bulgare: true }, tip: 'De profil.' },
     demo: yt('tempo bulgarian split squat'),
   },
 
@@ -249,7 +249,7 @@ export const EXERCICES = [
     needs: [], muscles: 'Pectoraux, triceps, épaules',
     how: ['Face au mur, mains à hauteur d’épaules un peu plus larges que les épaules, pieds reculés.', 'Corps bien droit et gainé, descends la poitrine vers le mur en 3 s.', 'Repousse le mur.'],
     cues: ['Corps en planche (fesses serrées)', 'Coudes à ~45° du corps', 'Nez près du mur'], erreurs: ['Fesses en arrière', 'Coudes à 90° du corps'],
-    cam: { a: 'pushup', view: 'profil', p: { work: 105 }, tip: 'De profil, corps entier visible.' },
+    cam: { a: 'pushup', view: 'profil', p: { work: 105, mur: true }, tip: 'De profil, corps entier visible.' },
     demo: yt('pompes contre le mur'),
   },
   {
@@ -257,7 +257,7 @@ export const EXERCICES = [
     needs: [], muscles: 'Pectoraux, triceps',
     how: ['Mains sur le bord d’un bureau, d’une table ou du lit (le plus stable possible).', 'Corps aligné des talons à la tête, descends la poitrine vers le bord en 3 s.', 'Pousse fort pour remonter.'],
     cues: ['Gainage total', 'Coudes à 45°', 'Amplitude complète'], erreurs: ['Bassin qui s’affaisse', 'Demi-répétitions'],
-    cam: { a: 'pushup', view: 'profil', p: { work: 100 }, tip: 'De profil, Mac à ~2 m, corps entier visible.' },
+    cam: { a: 'pushup', view: 'profil', p: { work: 100, incline: true }, tip: 'De profil, Mac à ~2 m, corps entier visible.' },
     demo: yt('pompes inclinées'),
   },
   {
@@ -265,7 +265,7 @@ export const EXERCICES = [
     needs: ['chaise|livres|lit'], muscles: 'Pectoraux, triceps',
     how: ['Chaise calée contre le mur (elle ne doit pas glisser), mains sur l’assise.', 'Même technique : corps gainé, descente en 3 s.', 'Variante : pompes sur les genoux.'],
     cues: ['Chaise bloquée contre le mur', 'Corps droit'], erreurs: ['Chaise instable'],
-    cam: { a: 'pushup', view: 'profil', p: { work: 95 }, tip: 'Mac AU SOL à ~2 m, toi de profil.' },
+    cam: { a: 'pushup', view: 'profil', p: { work: 95, incline: true }, tip: 'Mac AU SOL à ~2 m, toi de profil.' },
     demo: yt('incline push up chair'),
   },
   {

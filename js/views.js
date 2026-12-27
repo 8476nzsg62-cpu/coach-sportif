@@ -1,4 +1,5 @@
 // Pages : accueil, programme, progrès, nutrition, coach caméra, réglages.
+import { placement } from './placement.js';
 import { store, save, api, saveFile, defaults, canLock, hasCode, unlock, setCode, removeCode, forgetLocked } from './store.js';
 import { CLOUD, WEB, NOSERVER, CAN_CAM, LOCAL_URL, CLOUD_URL, WEB_URL, VAPID_PUBLIC } from './env.js';
 import { EXERCICES, PATTERNS, EQUIPEMENT, ZONES, byId } from './exercises.js';
@@ -643,7 +644,7 @@ function arenaPage(root, query) {
     s.style.left = `${15 + Math.random() * 55}%`; $('.dmg-layer').appendChild(s); setTimeout(() => s.remove(), 1100);
   };
   const shake = () => { const f = $('.boss-face'); f.classList.remove('hit'); void f.offsetWidth; f.classList.add('hit'); };
-  const info = () => { $('#extip').innerHTML = `📍 ${esc(camTip(byId[exId].cam.tip))} <br>Dégâts ×${coefOf(exId).toFixed(1).replace('.', ',')} avec cet exercice.`; };
+  const info = () => { $('#extip').innerHTML = `📍 Une animation te montre où te mettre au lancement.<br>Dégâts ×${coefOf(exId).toFixed(1).replace('.', ',')} avec cet exercice.`; };
   const hit = (q) => {
     if (!st.running) return;
     st.combo = q === 'bad' ? 0 : st.combo + 1; st[q] = (st[q] || 0) + 1;
@@ -694,10 +695,14 @@ function arenaPage(root, query) {
     if (st.running || st.done) return;
     armSound();
     btn.disabled = true; $('#ex').disabled = true;
+    if (!window.__arenaTest && await placement(exId, { sans: false }) !== 'ok') { btn.disabled = false; $('#ex').disabled = false; return; }
+    if (!root.contains(btn)) return;
     if (!freeCam.running) await freeCam.start();
     if (!freeCam.running && !window.__arenaTest) { btn.disabled = false; $('#ex').disabled = false; return; }
     freeCam.reset?.();
     freeCam.setExercise(exId, { onRep: (e) => hit(e.q || 'ok'), onHold: (e) => holdHit(e.good || 0) });
+    // le combat ne démarre que lorsque la caméra te voit bien (30 s maximum)
+    if (freeCam.running) { freeCam.verifier(); for (let i = 0; i < 150 && freeCam.placer && !freeCam.cadreFait && root.contains(btn); i++) await sleep(200); freeCam.finPlacement(); if (!root.contains(btn)) return; freeCam.reset(); }
     for (const n of [3, 2, 1]) { float(String(n), 'count'); await sleep(900); }
     st.running = true; st.t0 = Date.now(); btn.textContent = 'Combat en cours…'; document.body.classList.add('fighting');
     window.__arena = { hit, holdHit };
@@ -718,7 +723,7 @@ export function cameraPage(root, query = {}) {
       <div class="eyebrow">${icon('sparkle', 14)} Analyse en direct</div>
       <h1>Coach caméra</h1>
       ${modeTabs('libre')}
-      <p class="muted">Choisis un exercice, pose ton ${onMac ? 'Mac' : 'téléphone'} à 2–3 m, et fais tes répétitions : le coach compte, juge chaque rep et affiche les corrections à l’écran. Tout est analysé <b>sur l’appareil</b>, aucune image n’est envoyée.</p>
+      <p class="muted">Choisis un exercice, regarde l’animation pour bien te placer, et fais tes répétitions : le coach compte, juge chaque rep et affiche les corrections à l’écran. Tout est analysé <b>sur l’appareil</b>, aucune image n’est envoyée.</p>
       <div class="cam-page">
         <div class="cam-side card">
           <label class="field"><span>Exercice</span><select id="ex">${Object.entries(PATTERNS).map(([pt, nom]) => {
@@ -727,7 +732,7 @@ export function cameraPage(root, query = {}) {
           }).join('')}</select></label>
           <div id="exinfo"></div>
           <label class="field"><span>Exigence</span><select id="tol">${[['strict', 'Stricte'], ['normal', 'Normale'], ['tolerant', 'Tolérante (caméra mal placée)']].map(([v, l]) => `<option value="${v}" ${d.settings.tolerance === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-          <div class="row"><button class="btn primary" id="go">▶︎ Démarrer la caméra</button><button class="btn" id="rst">↺ Nouvelle série</button></div>
+          <div class="row"><button class="btn primary" id="go">▶︎ Démarrer la caméra</button><button class="btn" id="plc">📍 Où me placer</button><button class="btn" id="rst">↺ Nouvelle série</button></div>
           <div id="sum"></div>
           <div id="securebox"></div>
         </div>
@@ -740,7 +745,7 @@ export function cameraPage(root, query = {}) {
   freeCam.attach(root.querySelector('.cam-main'));
   const info = () => {
     const ex = byId[exId];
-    root.querySelector('#exinfo').innerHTML = `<p class="hint">📍 ${esc(camTip(ex.cam.tip))}</p><ul class="cues">${ex.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`;
+    root.querySelector('#exinfo').innerHTML = `<ul class="cues">${ex.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`;
   };
   const showSum = () => {
     const s = freeCam.summary();
@@ -750,13 +755,14 @@ export function cameraPage(root, query = {}) {
   };
   const setEx = () => { freeCam.setExercise(exId, { onRep: (e) => { camRep(d, { q: e?.q || 'ok', exId, arena: true }); save(); showSum(); }, onHold: () => {} }); info(); showSum(); };
   setEx();
-  root.querySelector('#ex').onchange = (e) => { exId = e.target.value; setEx(); };
+  root.querySelector('#ex').onchange = async (e) => { exId = e.target.value; setEx(); if (freeCam.running && await placement(exId, { sans: false }) === 'ok') { freeCam.reset(); freeCam.verifier(); } };
   root.querySelector('#tol').onchange = (e) => { d.settings.tolerance = e.target.value; freeCam.tolerance = e.target.value; save(); setEx(); };
   root.querySelector('#rst').onclick = () => { freeCam.reset(); showSum(); };
   const go = root.querySelector('#go');
   const upd = () => { go.innerHTML = freeCam.running ? `${icon('stop', 16)} Arrêter la caméra` : `${icon('camera', 16)} Démarrer la caméra`; };
   upd();
-  go.onclick = async () => { if (freeCam.running) freeCam.stop(); else { go.disabled = true; await freeCam.start(); go.disabled = false; } upd(); };
+  go.onclick = async () => { if (freeCam.running) freeCam.stop(); else { go.disabled = true; if (await placement(exId, { sans: false }) === 'ok' && root.contains(go)) { await freeCam.start(); if (freeCam.running) freeCam.verifier(); } go.disabled = false; } upd(); };
+  root.querySelector('#plc').onclick = async () => { if (await placement(exId, { sans: false, bouton: 'Compris' }) === 'ok' && freeCam.running) freeCam.verifier(); };
   secureCamBox(`#camera?ex=${exId}`).then((h) => { const b = root.querySelector('#securebox'); if (b) b.innerHTML = h; });
   clearInterval(camSumTimer);
   camSumTimer = setInterval(() => { if (/^#\/?camera/.test(location.hash) && byId[exId].type === 'hold') showSum(); }, 1000);
