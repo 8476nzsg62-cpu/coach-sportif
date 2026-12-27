@@ -2,6 +2,7 @@ import { store, load, save, refreshIfChanged, hasCode } from './store.js';
 import { renderOnboarding } from './onboarding.js';
 import { renderWorkout, leaveWorkout } from './workout.js';
 import { dashboard, programme, progres, nutrition, cameraPage, leaveCamera, reglages, importDialog, lockScreen, toast } from './views.js';
+import { roomPage, leaveRoom } from './room.js';
 import { icon, GRADIENTS } from './icons.js';
 import { rankInfo, rankBadge } from './rank.js';
 import { CLOUD, WEB, NOSERVER } from './env.js';
@@ -10,6 +11,7 @@ const NAV = [
   ['accueil', 'home', 'Accueil'],
   ['seance', 'play', 'Séance'],
   ...(CLOUD ? [] : [['camera', 'camera', 'Caméra & Arène']]),
+  ['chambre', 'home', 'Ma chambre'],
   ['programme', 'calendar', 'Programme'],
   ['progres', 'chart', 'Progrès'],
   ['nutrition', 'leaf', 'Nutrition'],
@@ -86,6 +88,7 @@ function route() {
   if (!document.querySelector('.side')) shell();
   if (current === 'seance' && r !== 'seance') leaveWorkout();
   if (current === 'camera' && r !== 'camera') leaveCamera();
+  if (current === 'chambre') leaveRoom();
   current = r;
   sideRank();
   updateFoot();
@@ -96,6 +99,7 @@ function route() {
   switch (r) {
     case 'seance': return renderWorkout(view, (h) => { location.hash = h; });
     case 'camera': return cameraPage(view, query);
+    case 'chambre': return roomPage(view);
     case 'programme': return programme(view);
     case 'progres': return progres(view);
     case 'nutrition': return nutrition(view);

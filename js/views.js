@@ -48,7 +48,8 @@ export function toast(t) {
 async function replaceAll(j) {
   if (!j || !j.version) throw new Error('format');
   const { rev, ...rest } = j;
-  store.data = { ...defaults(), ...rest };
+  const chambre = rest.chambre || store.data?.chambre; // un export sans chambre n'efface pas celle de l'appareil
+  store.data = { ...defaults(), ...rest, ...(chambre ? { chambre } : {}) };
   await save(true, { force: true });
   window.dispatchEvent(new CustomEvent('coach:reload'));
 }
@@ -567,7 +568,7 @@ let freeCam = null;
 let camSumTimer = null;
 let fightTimer = null;
 export function leaveCamera() { clearInterval(camSumTimer); clearInterval(fightTimer); delete window.__arena; document.body.classList.remove('fighting'); if (freeCam) { freeCam.stop(); } }
-const modeTabs = (mode) => `<div class="seg"><a class="${mode === 'libre' ? 'on' : ''}" href="#camera">🎥 Entraînement libre</a><a class="${mode === 'arene' ? 'on' : ''}" href="#camera?mode=arene">⚔️ Arène</a></div>`;
+const modeTabs = (mode) => `<div class="seg"><a class="${mode === 'libre' ? 'on' : ''}" href="#camera">🎥 Entraînement libre</a><a class="${mode === 'arene' ? 'on' : ''}" href="#camera?mode=arene">⚔️ Arène</a><a href="#chambre">🛏️ Ma chambre</a></div>`;
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const camExerciseOptions = (list, sel) => Object.entries(PATTERNS).map(([pt, nom]) => {

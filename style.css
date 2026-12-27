@@ -545,3 +545,19 @@ textarea { font: inherit; color: var(--text); background: rgba(255,255,255,.75);
 .lock h1 { font-size: 26px; margin: 0; }
 .lock .field { text-align: left; }
 .lock-ico { color: var(--accent, #0a84ff); }
+
+/* Ma chambre en 3D */
+.room3d { position: relative; height: min(68vh, 620px); padding: 0; overflow: hidden; margin-bottom: 8px; background: linear-gradient(180deg, rgba(255,255,255,.75), rgba(222,230,250,.75)); }
+.room3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.r3-lab { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.r3-lab span { position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 99px; background: rgba(255,255,255,.86); font-size: 11.5px; font-weight: 700; white-space: nowrap; box-shadow: 0 2px 8px rgba(40,50,110,.14); }
+.r3-load { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-weight: 700; padding: 20px; text-align: center; }
+.r3-pip { position: absolute; right: 12px; pointer-events: none; border-radius: 6px; box-shadow: 0 0 0 3px #fff, 0 8px 22px rgba(40,50,110,.25); }
+.r3-pip span { position: absolute; top: calc(100% + 8px); right: 0; font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; background: rgba(255,255,255,.8); padding: 2px 7px; border-radius: 99px; }
+.r3-views { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; }
+.r3-rng { flex-wrap: nowrap; } .r3-rng input { flex: none; }
+.r3-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.r3-res { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.r3-res li { display: flex; gap: 10px; align-items: flex-start; } .r3-res .i { flex: none; margin-top: 3px; color: var(--accent); }
+.r3-res .ok .i { color: var(--good); } .r3-res .ko .i { color: var(--bad); }
+@media (max-width: 860px) { .room3d { height: 56vh; } .seg { max-width: 100%; overflow-x: auto; } .seg a { white-space: nowrap; } }

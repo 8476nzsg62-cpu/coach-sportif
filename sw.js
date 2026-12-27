@@ -1,5 +1,5 @@
 // Garde l'appli sur le téléphone pour qu'elle marche sans Internet.
-const VERSION = 'coach-20261227122642';
+const VERSION = 'coach-20261227123009';
 const FILES = [
   './',
   'index.html',
@@ -17,8 +17,11 @@ const FILES = [
   'js/pose.js',
   'js/program.js',
   'js/rank.js',
+  'js/room-math.js',
+  'js/room.js',
   'js/rpg.js',
   'js/store.js',
+  'js/three.min.js',
   'js/views.js',
   'js/workout.js',
   'style.css',
