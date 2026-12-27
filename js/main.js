@@ -1,7 +1,7 @@
-import { store, load, save, refreshIfChanged } from './store.js';
+import { store, load, save, refreshIfChanged, hasCode } from './store.js';
 import { renderOnboarding } from './onboarding.js';
 import { renderWorkout, leaveWorkout } from './workout.js';
-import { dashboard, programme, progres, nutrition, cameraPage, leaveCamera, reglages, importDialog, toast } from './views.js';
+import { dashboard, programme, progres, nutrition, cameraPage, leaveCamera, reglages, importDialog, lockScreen, toast } from './views.js';
 import { icon, GRADIENTS } from './icons.js';
 import { rankInfo, rankBadge } from './rank.js';
 import { CLOUD, WEB, NOSERVER } from './env.js';
@@ -135,9 +135,16 @@ if (WEB && 'serviceWorker' in navigator) {
 (async function init() {
   app.innerHTML = `<div class="loading">${CLOUD ? 'Connexion à ton compte Claude…' : 'Chargement de ton coach…'}</div>`;
   await load();
+  if (store.locked) await lockScreen(app);
   window.addEventListener('hashchange', route);
   route();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncFromOtherDevice(); });
+  // Avec un code : après 5 min en arrière-plan, l'appli se reverrouille (sauf en pleine séance)
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (hasCode() && hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000 && !store.data.meta.active) location.reload();
+  });
   window.addEventListener('focus', syncFromOtherDevice);
   setInterval(syncFromOtherDevice, 20000);
   setInterval(() => { if (current === 'accueil' && !document.querySelector('.modal')) route(); }, 5 * 60 * 1000);

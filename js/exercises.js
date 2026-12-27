@@ -445,8 +445,8 @@ export const EXERCICES = [
   {
     id: 'bi_bouteilles', nom: 'Curl biceps avec bouteilles', pattern: 'biceps', lvl: 1, type: 'reps', range: [10, 15], tempo: '2-0-3',
     needs: ['bouteilles'], muscles: 'Biceps',
-    how: ['Debout, une bouteille 1,5 L dans chaque main, paumes vers l’avant.', 'Monte en pliant les coudes, sans bouger les coudes.', 'Redescends en 3 s jusqu’aux bras tendus.'],
-    cues: ['Coudes collés au corps', 'Descente lente', 'Pas d’élan'], erreurs: ['Balancer le buste'],
+    how: ['Debout, une bouteille 1,5 L dans chaque main, paumes vers l’avant.', 'Monte les mains jusqu’aux épaules (bien au-delà de 90°), sans bouger les coudes.', 'Redescends en 3 s jusqu’aux bras tendus.'],
+    cues: ['Coudes collés au corps', 'Monte jusqu’aux épaules', 'Descente lente, sans élan'], erreurs: ['Balancer le buste'],
     cam: { a: 'curl', view: 'face', p: {}, tip: 'Face au Mac, haut du corps visible.' },
     demo: yt('curl biceps haltères'),
   },

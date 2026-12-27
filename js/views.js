@@ -1,5 +1,5 @@
 // Pages : accueil, programme, progrès, nutrition, coach caméra, réglages.
-import { store, save, api, saveFile, defaults } from './store.js';
+import { store, save, api, saveFile, defaults, canLock, hasCode, unlock, setCode, removeCode, forgetLocked } from './store.js';
 import { CLOUD, WEB, NOSERVER, CAN_CAM, LOCAL_URL, CLOUD_URL, WEB_URL, VAPID_PUBLIC } from './env.js';
 import { EXERCICES, PATTERNS, EQUIPEMENT, ZONES, byId } from './exercises.js';
 import {
@@ -74,6 +74,65 @@ export function importDialog(after) {
   el.querySelector('[data-a="go"]').onclick = () => run(el.querySelector('#paste').value.trim());
   el.querySelector('#pfile').onchange = async (e) => { const f = e.target.files[0]; if (f) run(await f.text()); };
 }
+// ───────────── Verrou par code ─────────────
+const codeInput = (id, label, auto) => `<label class="field"><span>${label}</span><input id="${id}" type="password" inputmode="numeric" autocomplete="${auto}" minlength="6" maxlength="32"></label>`;
+/** Écran affiché à l'ouverture quand un code est posé. Se termine une fois le bon code entré. */
+export function lockScreen(root) {
+  return new Promise((resolve) => {
+    root.innerHTML = `<form class="lock card"><div class="lock-ico">${icon('lock', 34)}</div><h1>Coach verrouillé</h1>
+      ${codeInput('lcode', 'Ton code', 'current-password')}<div class="err" id="lerr"></div>
+      <button class="btn primary big">Ouvrir</button><button type="button" class="btn ghost sm" data-a="forgot">Code oublié ?</button></form>`;
+    const f = root.querySelector('form'), inp = f.querySelector('#lcode'), err = f.querySelector('#lerr'), b = f.querySelector('.btn.primary');
+    let tries = 0;
+    inp.focus();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (b.disabled || !inp.value) return;
+      b.disabled = true; b.textContent = 'Ouverture…'; err.textContent = '';
+      if (await unlock(inp.value)) return resolve();
+      tries++; inp.value = ''; err.textContent = 'Ce n’est pas le bon code.';
+      if (tries >= 5) { err.textContent = 'Trop d’essais : attends 30 secondes.'; await new Promise((r) => setTimeout(r, 30000)); err.textContent = ''; }
+      b.disabled = false; b.textContent = 'Ouvrir'; inp.focus();
+    };
+    f.querySelector('[data-a="forgot"]').onclick = async () => {
+      if (!(await ask('Sans le code, personne ne peut lire tes données. Tu peux seulement repartir de zéro, puis importer un export si tu en as un. Effacer les données de cet appareil ?', { ok: 'Tout effacer', danger: true }))) return;
+      if (!(await ask('Vraiment sûr ? C’est définitif.', { ok: 'Effacer', danger: true }))) return;
+      forgetLocked(); location.reload();
+    };
+  });
+}
+function lockCard() {
+  if (!canLock()) return '';
+  return `<div class="card" id="lockc"><h3>${icon('lock', 18)} Confidentialité</h3>
+    <ul class="list small"><li>Ton profil, tes séances et tes mesures sont enregistrés <b>uniquement sur cet appareil</b>. Aucun compte, aucun serveur.</li>
+      <li>L’image de la caméra est analysée <b>sur l’appareil</b> : elle n’est ni envoyée, ni enregistrée.</li></ul>
+    ${hasCode() ? `<p class="ok">${icon('check', 15)} Verrouillé par ton code : tes données sont chiffrées.</p>
+      <div class="row"><button class="btn" data-act="lockset">Changer le code</button><button class="btn ghost" data-act="lockoff">Retirer le code</button></div>`
+    : `<p class="muted">Ajoute un code pour que personne ne puisse ouvrir l’appli, même avec ton téléphone déverrouillé en main.</p>
+      <button class="btn primary" data-act="lockset">${icon('lock', 16)} Verrouiller avec un code</button>`}</div>`;
+}
+function bindLock(root, redraw) {
+  root.querySelector('[data-act="lockset"]')?.addEventListener('click', () => {
+    const { el, close } = modal(`<form><h2>Ton code</h2>
+      <p class="muted">6 chiffres minimum. Il n’est enregistré nulle part : <b>si tu l’oublies, tes données sont perdues</b>. Fais d’abord un <b>Export</b> et garde-le en lieu sûr.</p>
+      ${codeInput('c1', 'Nouveau code', 'new-password')}${codeInput('c2', 'Encore une fois', 'new-password')}
+      <div class="err" id="cerr"></div><div class="row end"><button class="btn primary">Verrouiller</button></div></form>`);
+    const f = el.querySelector('form'), v = (id) => f.querySelector(id).value;
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = f.querySelector('#cerr'), b = f.querySelector('.btn.primary');
+      if (v('#c1').length < 6) { err.textContent = 'Il faut au moins 6 chiffres.'; return; }
+      if (v('#c1') !== v('#c2')) { err.textContent = 'Les deux codes sont différents.'; return; }
+      b.disabled = true;
+      await setCode(v('#c1')); close(); toast('Appli verrouillée par ton code ✓'); redraw();
+    };
+  });
+  root.querySelector('[data-act="lockoff"]')?.addEventListener('click', async () => {
+    if (!(await ask('Retirer le code ? Toute personne qui a ton appareil déverrouillé pourra ouvrir l’appli.', { ok: 'Retirer le code' }))) return;
+    await removeCode(); toast('Code retiré'); redraw();
+  });
+}
+
 /** Calendrier .ics (rappels sur le téléphone, même Mac éteint). */
 function icsText(d) {
   const s = d.settings, [hh, mm] = s.time.split(':').map(Number);
@@ -834,6 +893,7 @@ async function pushBox(d) {
   if (Notification.permission === 'denied') return '<div class="alert soft">Notifications refusées. Pour les autoriser : Réglages de l’iPhone → <b>Notifications</b> → <b>Coach</b> → Autoriser.</div>';
   const sub = await currentSub();
   if (!sub) return `<p class="muted">Reçois une notification <b>avant chaque séance</b> et <b>à l’heure pile</b>, même appli fermée et Mac éteint.</p>
+    <p class="small muted">Pour ça, tes jours et heures de séance et l’adresse de notification de ce téléphone doivent être enregistrés sur ton GitHub. <b>Pour que rien ne sorte du téléphone, utilise plutôt « Ajouter au Calendrier »</b> juste en dessous.</p>
     <button class="btn primary" data-act="pushon">${icon('bell', 16)} Activer les notifications</button>`;
   const stale = pushStale(d);
   return `<p class="ok">${icon('check', 15)} Notifications autorisées sur ce téléphone.</p>
@@ -944,6 +1004,7 @@ export async function reglages(root, { editProfile }) {
           return lad.length ? `<label class="field"><span>${nom}</span><select data-lvl="${pt}">${lad.map((e) => `<option value="${e.lvl}" ${e.id === cur?.id ? 'selected' : ''}>${e.lvl}. ${esc(e.nom)}</option>`).join('')}</select></label>` : '';
         }).join('')}</div>
       </div>
+      ${lockCard()}
       <div class="card">
         <h3>Mes données</h3>
         ${WEB ? '<p class="muted">Tes données sont enregistrées <b>sur cet appareil uniquement</b>, rien ne part sur Internet. Pense à <b>Exporter</b> de temps en temps : c’est ta sauvegarde si tu changes de téléphone.</p>'
@@ -962,6 +1023,7 @@ export async function reglages(root, { editProfile }) {
   root.querySelector('[data-act="edit"]').onclick = editProfile;
   bindPhone(root, msg);
   if (WEB) bindPush(root, d, msg);
+  bindLock(root, () => reglages(root, { editProfile }));
   root.querySelectorAll('.choice input').forEach((i) => i.onchange = () => i.closest('.choice').classList.toggle('on', i.checked));
   root.querySelector('#plan').onsubmit = (e) => {
     e.preventDefault();

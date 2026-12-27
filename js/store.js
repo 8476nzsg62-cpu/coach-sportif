@@ -21,7 +21,7 @@ export function defaults() {
   };
 }
 
-export const store = { data: null, server: false, rev: 0, cloud: false, offline: false };
+export const store = { data: null, server: false, rev: 0, cloud: false, offline: false, locked: null };
 
 function merge(base, d) {
   const out = { ...base, ...d };
@@ -34,10 +34,68 @@ function merge(base, d) {
 }
 const clone = (o) => JSON.parse(JSON.stringify(o));
 function cacheLocal() {
+  if (store.locked) return; // verrouillé : ne jamais écraser les données chiffrées
+  if (V.key) { seal(); return; }
   try { localStorage.setItem('coach-data', JSON.stringify(store.data)); }
   catch (e) { if (WEB) window.dispatchEvent(new CustomEvent('coach:toast', { detail: 'Enregistrement impossible sur cet appareil (stockage plein ?). Exporte tes données.' })); }
 }
-function readLocal() { try { const ls = localStorage.getItem('coach-data'); return ls ? JSON.parse(ls) : null; } catch (e) { return null; } }
+function readLocal() {
+  try {
+    const j = JSON.parse(localStorage.getItem('coach-data') || 'null');
+    if (j?.verrou) { store.locked = j; return null; }
+    return j;
+  } catch (e) { return null; }
+}
+
+// ═════════════ Verrou par code (version site) ═════════════
+// Les données sont chiffrées sur l'appareil (AES-GCM) avec une clé tirée du code (PBKDF2).
+// Le code n'est enregistré nulle part : sans lui, elles sont illisibles.
+const V = { key: null, sel: null, iter: 600000, busy: null, again: false };
+const b64 = (u8) => { let s = ''; for (const x of u8) s += String.fromCharCode(x); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function deriveKey(code, sel, iter) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: sel, iterations: iter }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+/** Enregistre la version chiffrée ; si d'autres changements arrivent pendant ce temps, recommence avec les derniers. */
+function seal() {
+  if (V.busy) { V.again = true; return V.busy; }
+  V.busy = (async () => {
+    do {
+      V.again = false;
+      const { key, sel, iter } = V;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(store.data)));
+      if (V.key !== key) { V.again = !!V.key; continue; } // code changé ou retiré entre-temps
+      localStorage.setItem('coach-data', JSON.stringify({ verrou: 1, sel: b64(sel), iter, iv: b64(iv), data: b64(new Uint8Array(data)) }));
+    } while (V.again);
+  })().catch(() => window.dispatchEvent(new CustomEvent('coach:toast', { detail: 'Enregistrement impossible sur cet appareil. Exporte tes données.' })))
+    .finally(() => { V.busy = null; });
+  return V.busy;
+}
+export const canLock = () => WEB && !!window.crypto?.subtle;
+export const hasCode = () => !!V.key;
+/** Ouvre les données avec le code. Faux si le code n'est pas le bon. */
+export async function unlock(code) {
+  const l = store.locked;
+  if (!l) return true;
+  const sel = unb64(l.sel), key = await deriveKey(code, sel, l.iter);
+  let txt;
+  try { txt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(l.iv) }, key, unb64(l.data)); } catch (e) { return false; }
+  store.data = merge(defaults(), JSON.parse(new TextDecoder().decode(txt)));
+  Object.assign(V, { key, sel, iter: l.iter });
+  store.locked = null;
+  return true;
+}
+export async function setCode(code) {
+  const sel = crypto.getRandomValues(new Uint8Array(16));
+  const key = await deriveKey(code, sel, 600000);
+  Object.assign(V, { key, sel, iter: 600000 });
+  await seal();
+}
+export async function removeCode() { V.key = null; if (V.busy) await V.busy; cacheLocal(); }
+/** Code oublié : efface les données illisibles de cet appareil. */
+export function forgetLocked() { localStorage.removeItem('coach-data'); }
 
 // ═════════════ Version Claude (db) ═════════════
 const C = { db: null, core: null, logsCol: null, lastCore: null, lastMonths: {}, dirty: false, writing: false, ready: false, snaps: () => ({}) };
@@ -185,7 +243,7 @@ export function save(immediate = false, { force = false } = {}) {
   cacheLocal();
   if (CLOUD) C.dirty = true;
   clearTimeout(timer);
-  if (WEB) return Promise.resolve();
+  if (WEB) return V.busy || Promise.resolve();
   const run = () => (saving = saving.then(() => (CLOUD ? cloudPush() : push(force))));
   if (immediate) return run();
   timer = setTimeout(run, 600);

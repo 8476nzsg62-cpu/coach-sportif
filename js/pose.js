@@ -33,7 +33,9 @@ const J = {
   hip: [23, 24], knee: [25, 26], ankle: [27, 28], heel: [29, 30], foot: [31, 32],
 };
 const NOMS = { shoulder: 'épaules', elbow: 'coudes', wrist: 'poignets', hip: 'hanches', knee: 'genoux', ankle: 'chevilles' };
+const APPAREIL = /Mac/.test(navigator.platform || '') && !(navigator.maxTouchPoints > 1) ? 'le Mac' : 'le téléphone';
 const deg = (r) => (r * 180) / Math.PI;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function ang3(a, b, c) {
   const v1 = [a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0)], v2 = [c.x - b.x, c.y - b.y, (c.z || 0) - (b.z || 0)];
   const d = v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
@@ -68,39 +70,62 @@ function features(lm2d, lmW, ar) {
   f.torsoLean = leanFromVertical(mh, ms);
   f.vis = (name, s) => { const i = Array.isArray(J[name]) ? J[name][s] : J[name]; return lm2d[i].visibility ?? 1; };
   f.idx = (name, s) => (Array.isArray(J[name]) ? J[name][s] : J[name]);
-  // angles 3D par côté (0 = gauche, 1 = droite)
-  const A = (a, b, c, s) => ang3(W(f.idx(a, s)), W(f.idx(b, s)), W(f.idx(c, s)));
+  // Angles par côté (0 = gauche, 1 = droite). De profil, le mouvement est dans le plan de l'image :
+  // l'angle vu à l'image est plus fiable que la profondeur devinée par le modèle, on lui donne plus de poids.
+  const w2 = clamp((0.55 - f.span) / 0.25, 0, 1) * 0.7;
+  const A = (a, b, c, s) => {
+    const i = f.idx(a, s), j = f.idx(b, s), k = f.idx(c, s);
+    return w2 * ang3(P(i), P(j), P(k)) + (1 - w2) * ang3(W(i), W(j), W(k));
+  };
   f.knee = [0, 1].map((s) => A('hip', 'knee', 'ankle', s));
   f.hipK = [0, 1].map((s) => A('shoulder', 'hip', 'knee', s));
   f.hipA = [0, 1].map((s) => A('shoulder', 'hip', 'ankle', s));
   f.elbow = [0, 1].map((s) => A('shoulder', 'elbow', 'wrist', s));
-  f.abd = [0, 1].map((s) => A('hip', 'shoulder', 'elbow', s));
+  // Bras par rapport à l'axe du buste : 0° = le long du corps, 90° = à l'horizontale.
+  // (l'angle hanche-épaule-coude donnait ~100° pour un bras horizontal, car les épaules sont plus larges que les hanches)
+  const wm = (i, j) => mid(W(i), W(j)), a3 = wm(11, 12), h3 = wm(23, 24);
+  const down2 = { x: mh.x - ms.x, y: mh.y - ms.y }, down3 = { x: h3.x - a3.x, y: h3.y - a3.y, z: h3.z - a3.z };
+  const O = { x: 0, y: 0, z: 0 }, sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: (a.z || 0) - (b.z || 0) });
+  f.arm2 = [0, 1].map((s) => ang3(sub(P(f.idx('elbow', s)), P(f.idx('shoulder', s))), O, down2));
+  f.arm3 = [0, 1].map((s) => ang3(sub(W(f.idx('elbow', s)), W(f.idx('shoulder', s))), O, down3));
+  // Hauteur de l'épaule par rapport au coude (° au-dessus de l'horizontale) : 0 = bras à l'horizontale
+  f.upper = [0, 1].map((s) => deg(Math.asin(clamp((P(f.idx('elbow', s)).y - P(f.idx('shoulder', s)).y) / (0.6 * torso), -1, 1))));
   return f;
 }
 
-function pickSide(f, needs) {
-  const score = (s) => Math.min(...needs.map((n) => f.vis(n, s)));
-  return score(0) >= score(1) ? 0 : 1;
+/** Angle du coude vu de face : l'avant-bras pointe vers la caméra, donc on regarde surtout la hauteur
+ *  de la main par rapport au coude (longueur d'avant-bras apprise bras tendus), croisée avec l'angle 3D. */
+function curlAngle(f, s, cal) {
+  const el = f.P(f.idx('elbow', s)), wr = f.P(f.idx('wrist', s));
+  if (wr.y > el.y) cal[s] = clamp(dist2(el, wr) / f.torso, cal[s] || 0.42, 0.62);
+  const h = clamp((el.y - wr.y) / ((cal[s] || 0.5) * f.torso), -1, 1);
+  return (deg(Math.acos(h)) + f.elbow[s]) / 2;
 }
 
 // ───────────── Analyseurs ─────────────
 // dir 'down' : la phase de travail fait BAISSER la mesure (ex. angle du genou au squat)
 // dir 'up'   : la phase de travail fait MONTER la mesure (ex. angle de hanche au pont)
+// mesure : nom de l'angle affiché à l'écran · near : marge où la répétition compte avec un simple conseil
+// faute.part : part minimale de la répétition où le défaut doit être vu (0,25 par défaut) avant d'en parler
+const COMMUNES = {
+  presque: { msg: 'Comptée ✔ Va juste un peu plus loin la prochaine fois.', minor: true, j: [] },
+  retour: { msg: 'Comptée ✔ Reviens bien à la position de départ entre deux répétitions.', minor: true, j: [] },
+};
 export const ANALYZERS = {
   squat: {
-    nom: 'Squat', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee', 'ankle'],
+    nom: 'Squat', mesure: 'Genou', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee', 'ankle'],
     dir: 'down', rest: 155, start: 142, work: 100, eccFirst: true,
     metric: (f, s) => (f.view === 'face' ? (f.knee[0] + f.knee[1]) / 2 : f.knee[s]),
     frame(f, s, m, P) {
       const out = [];
-      if (f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 52)) out.push('buste');
+      if (f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 56)) out.push('buste');
       if (f.view === 'face' && m < 135) {
         const kS = Math.abs(f.P(25).x - f.P(26).x), aS = Math.abs(f.P(27).x - f.P(28).x);
-        if (kS < aS * 0.8) out.push('valgus');
+        if (kS < aS * 0.72) out.push('valgus');
       }
       return out;
     },
-    end(r, P) { return r.ecc < (P.minEcc || 1.2) ? ['tempo'] : []; },
+    end(r, P) { return r.ecc < (P.minEcc || 1.4) ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Pas assez bas : vise les cuisses parallèles au sol.', j: ['hip', 'knee'] },
       buste: { msg: 'Ton buste plonge : garde la poitrine haute et le regard devant.', j: ['shoulder', 'hip'] },
@@ -109,11 +134,11 @@ export const ANALYZERS = {
     },
   },
   lunge: {
-    nom: 'Fente', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee', 'ankle'],
+    nom: 'Fente', mesure: 'Genou', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee', 'ankle'],
     dir: 'down', rest: 150, start: 138, work: 105, eccFirst: true,
     metric: (f) => Math.min(f.knee[0], f.knee[1]),
-    frame(f, s, m, P) { return f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 30) ? ['buste'] : []; },
-    end(r, P) { return r.ecc < (P.minEcc || 1.0) ? ['tempo'] : []; },
+    frame(f, s, m, P) { return f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 35) ? ['buste'] : []; },
+    end(r, P) { return r.ecc < (P.minEcc || 1.25) ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Descends plus : le genou arrière doit frôler le sol.', j: ['knee'] },
       buste: { msg: 'Garde le buste plus droit.', j: ['shoulder', 'hip'] },
@@ -121,10 +146,10 @@ export const ANALYZERS = {
     },
   },
   rdl: {
-    nom: 'Charnière de hanche', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee'],
+    nom: 'Charnière de hanche', mesure: 'Hanche', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee'],
     dir: 'down', rest: 160, start: 150, work: 115, eccFirst: true,
     metric: (f, s) => f.hipK[s],
-    frame(f, s, m) { return m < 145 && f.knee[s] < 128 ? ['genoux'] : []; },
+    frame(f, s, m) { return m < 145 && f.knee[s] < 122 ? ['genoux'] : []; },
     end(r, P) { return r.ecc < (P.minEcc || 1.5) ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Va plus loin : pousse les fesses en arrière jusqu’à sentir l’étirement derrière les cuisses.', j: ['hip'] },
@@ -133,15 +158,15 @@ export const ANALYZERS = {
     },
   },
   bridge: {
-    nom: 'Pont / hip thrust', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee'],
-    dir: 'up', rest: 143, start: 147, work: 166, eccFirst: false,
+    nom: 'Pont / hip thrust', mesure: 'Hanche', kind: 'reps', view: 'profil', needs: ['shoulder', 'hip', 'knee'],
+    dir: 'up', rest: 143, start: 147, work: 164, eccFirst: false,
     setup(P) { if (P.thrust) { this.rest = 135; this.start = 145; } },
     metric: (f, s) => f.hipK[s],
     frame(f, s, m) {
       if (m < 140) return [];
       const sh = f.P(f.idx('shoulder', s)), hp = f.P(f.idx('hip', s)), kn = f.P(f.idx('knee', s));
       const floor = { x: hp.x, y: hp.y + 1 };
-      return sideOffset(hp, sh, kn, floor) < -0.045 ? ['cambre'] : [];
+      return sideOffset(hp, sh, kn, floor) < -0.08 ? ['cambre'] : [];
     },
     end(r, P, f, s) {
       const out = [];
@@ -159,18 +184,18 @@ export const ANALYZERS = {
     },
   },
   pushup: {
-    nom: 'Pompes', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip', 'ankle'],
+    nom: 'Pompes', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip', 'ankle'],
     dir: 'down', rest: 148, start: 135, work: 95, eccFirst: true,
     setup(P) { if (P.knees) this.needs = ['shoulder', 'elbow', 'wrist', 'hip', 'knee']; },
     metric: (f, s) => f.elbow[s],
     frame(f, s, m, P) {
       const line = P.knees ? f.hipK[s] : f.hipA[s];
-      if (line >= 158) return [];
+      if (line >= 152) return [];
       const sh = f.P(f.idx('shoulder', s)), hp = f.P(f.idx('hip', s));
       const ft = f.P(f.idx(P.knees ? 'knee' : 'ankle', s)), wr = f.P(f.idx('wrist', s));
       return sideOffset(hp, sh, ft, wr) > 0 ? ['bassin'] : ['fesses'];
     },
-    end(r, P) { return r.ecc < (P.minEcc || 1.0) ? ['tempo'] : []; },
+    end(r, P) { return r.ecc < (P.minEcc || 1.25) ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Descends plus bas : la poitrine près du sol (ou du support).', j: ['elbow'] },
       bassin: { msg: 'Ton bassin s’affaisse : serre les abdos et les fesses.', j: ['hip'] },
@@ -179,16 +204,16 @@ export const ANALYZERS = {
     },
   },
   row: {
-    nom: 'Rowing', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
+    nom: 'Rowing', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
     dir: 'down', rest: 145, start: 130, work: 90, eccFirst: false,
     metric: (f, s) => f.elbow[s],
     frame(f, s, m, P) {
-      if (P.hinge) return f.torsoLean < (P.minLean || 30) ? ['penche'] : [];
-      return f.vis('ankle', s) > 0.5 && f.hipA[s] < 155 ? ['gainage'] : [];
+      if (P.hinge) return f.torsoLean < (P.minLean || 30) - 5 ? ['penche'] : [];
+      return f.vis('ankle', s) > 0.5 && f.hipA[s] < 150 ? ['gainage'] : [];
     },
     end(r, P) {
       const out = [];
-      if (P.hinge && r.leanRange > 15) out.push('elan');
+      if (P.hinge && r.leanRange > 18) out.push('elan');
       if (r.ecc < 1.0) out.push('tempo');
       return out;
     },
@@ -201,13 +226,13 @@ export const ANALYZERS = {
     },
   },
   press: {
-    nom: 'Développé épaules', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'wrist'], both: true,
+    nom: 'Développé épaules', mesure: 'Coude', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'wrist'], both: true,
     dir: 'up', rest: 115, start: 128, work: 158, eccFirst: false,
     metric: (f) => (f.elbow[0] + f.elbow[1]) / 2,
-    frame(f) { return Math.abs(f.elbow[0] - f.elbow[1]) > 30 ? ['asym'] : []; },
+    frame(f) { return Math.abs(f.elbow[0] - f.elbow[1]) > 35 ? ['asym'] : []; },
     end(r) {
       const out = [];
-      if (r.reached && r.abdAtPeak && r.abdAtPeak < 135) out.push('axe');
+      if (r.reached && r.armAtPeak && r.armAtPeak < 130) out.push('axe');
       if (r.ecc < 1.0) out.push('tempo');
       return out;
     },
@@ -219,11 +244,11 @@ export const ANALYZERS = {
     },
   },
   pike: {
-    nom: 'Pompes piquées', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
+    nom: 'Pompes piquées', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
     dir: 'down', rest: 150, start: 135, work: 105, eccFirst: true,
     metric: (f, s) => f.elbow[s],
-    frame(f, s) { return f.vis('ankle', s) > 0.4 && f.hipA[s] > 125 ? ['hanches'] : []; },
-    end(r) { return r.ecc < 1.0 ? ['tempo'] : []; },
+    frame(f, s) { return f.vis('ankle', s) > 0.4 && f.hipA[s] > 135 ? ['hanches'] : []; },
+    end(r) { return r.ecc < 1.25 ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Descends plus : la tête doit aller vers le sol.', j: ['elbow'] },
       hanches: { msg: 'Garde les fesses hautes : forme un V inversé.', j: ['hip'] },
@@ -231,61 +256,58 @@ export const ANALYZERS = {
     },
   },
   lateral: {
-    nom: 'Élévations latérales', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'hip'], both: true,
-    dir: 'up', rest: 35, start: 45, work: 72, eccFirst: false,
-    metric: (f) => (f.abd[0] + f.abd[1]) / 2,
+    nom: 'Élévations latérales', mesure: 'Bras', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'hip'], both: true,
+    dir: 'up', rest: 30, start: 40, work: 72, eccFirst: false,
+    metric: (f) => (f.arm2[0] + f.arm2[1]) / 2,
     frame(f, s, m, P, st) {
       const out = [];
-      if (m > 105) out.push('haut');
-      if (Math.abs(f.abd[0] - f.abd[1]) > 22) out.push('asym');
+      if (m > 112) out.push('haut'); // 90° = hauteur d'épaules, on ne dit rien tant que ce n'est pas net
+      if (Math.abs(f.arm2[0] - f.arm2[1]) > 25) out.push('asym');
       const earSh = (f.P(11).y - f.P(7).y + f.P(12).y - f.P(8).y) / 2;
-      if (st.base?.earSh && m > 50 && earSh < st.base.earSh * 0.72) out.push('shrug');
+      if (st.base?.earSh && m > 50 && earSh < st.base.earSh * 0.62) out.push('shrug');
       return out;
     },
     onReady(f, st) { st.base = { earSh: (f.P(11).y - f.P(7).y + f.P(12).y - f.P(8).y) / 2 }; },
     end(r) { return r.ecc < 1.2 ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Monte jusqu’à hauteur d’épaules.', j: ['elbow'] },
-      haut: { msg: 'Pas plus haut que les épaules.', minor: true, j: ['elbow'] },
+      haut: { msg: 'Un peu trop haut : arrête-toi à hauteur d’épaules.', minor: true, part: 0.1, j: ['elbow'] },
       asym: { msg: 'Monte les deux bras à la même hauteur.', minor: true, j: ['wrist'] },
-      shrug: { msg: 'Ne hausse pas les épaules vers les oreilles.', j: ['shoulder'] },
+      shrug: { msg: 'Ne hausse pas les épaules vers les oreilles.', minor: true, part: 0.35, j: ['shoulder'] },
       tempo: { msg: 'Redescends en 3 secondes.', minor: true, j: [] },
     },
   },
   curl: {
-    nom: 'Curl biceps', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
-    dir: 'down', rest: 140, start: 125, work: 65, eccFirst: false,
-    metric: (f, s) => (f.view === 'face' ? (f.elbow[0] + f.elbow[1]) / 2 : f.elbow[s]),
+    nom: 'Curl biceps', mesure: 'Coude', kind: 'reps', view: 'face', needs: ['shoulder', 'elbow', 'wrist', 'hip'],
+    dir: 'down', rest: 135, start: 118, work: 75, near: 18, eccFirst: false,
+    metric: (f, s, cal) => (f.view === 'profil' ? f.elbow[s] : (curlAngle(f, 0, cal) + curlAngle(f, 1, cal)) / 2),
     frame(f, s, m) {
-      const abd = f.view === 'face' ? Math.max(f.abd[0], f.abd[1]) : f.abd[s];
-      return m < 110 && abd > 40 ? ['coudes'] : [];
+      const arm = f.view === 'profil' ? f.arm2[s] : Math.min(f.arm3[0], f.arm3[1]);
+      return m < 110 && arm > 45 ? ['coudes'] : [];
     },
     end(r, P) {
       const out = [];
-      if (r.leanRange > 12) out.push('elan');
+      if (r.leanRange > 15) out.push('elan');
       if (r.ecc < (P.minEcc || 1.5)) out.push('tempo');
       return out;
     },
     faults: {
-      partiel: { msg: 'Monte complètement, jusqu’à la contraction.', j: ['elbow'] },
-      coudes: { msg: 'Garde les coudes collés au corps.', j: ['elbow'] },
+      partiel: { msg: 'Monte les mains vers les épaules, au-delà de 90°.', j: ['elbow'] },
+      coudes: { msg: 'Garde les coudes collés au corps.', part: 0.35, j: ['elbow'] },
       elan: { msg: 'Ne balance pas le buste.', j: ['shoulder', 'hip'] },
       tempo: { msg: 'Redescends plus lentement (3 secondes).', minor: true, j: [] },
     },
   },
   dips: {
-    nom: 'Dips', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist'],
-    dir: 'down', rest: 150, start: 138, work: 105, eccFirst: true,
+    nom: 'Dips', mesure: 'Coude', kind: 'reps', view: 'profil', needs: ['shoulder', 'elbow', 'wrist'],
+    dir: 'down', rest: 146, start: 134, work: 105, eccFirst: true,
     metric: (f, s) => f.elbow[s],
-    end(r) {
-      const out = [];
-      if (r.peakRaw < 72) out.push('profond');
-      if (r.ecc < 1.0) out.push('tempo');
-      return out;
-    },
+    // « trop bas » seulement si les épaules passent nettement sous les coudes ET que le coude est bien fermé
+    frame: (f, s, m) => (m < 80 && f.upper[s] < -20 ? ['profond'] : []),
+    end(r) { return r.ecc < 1.25 ? ['tempo'] : []; },
     faults: {
       partiel: { msg: 'Descends jusqu’à 90° aux coudes.', j: ['elbow'] },
-      profond: { msg: 'Trop bas : arrête-toi à 90° pour protéger tes épaules.', j: ['shoulder'] },
+      profond: { msg: 'Tes épaules passent sous tes coudes : arrête-toi un peu plus haut (90°).', part: 0.12, j: ['shoulder'] },
       tempo: { msg: 'Descente plus lente.', minor: true, j: [] },
     },
   },
@@ -295,7 +317,7 @@ export const ANALYZERS = {
     check(f, s, P) {
       const line = P.knees ? f.hipK[s] : f.hipA[s];
       if (f.torsoLean < 50) return { ok: false, faults: ['position'] };
-      if (line >= 160) return { ok: true, faults: [] };
+      if (line >= 153) return { ok: true, faults: [] };
       const sh = f.P(f.idx('shoulder', s)), hp = f.P(f.idx('hip', s));
       const ft = f.P(f.idx(P.knees ? 'knee' : 'ankle', s)), el = f.P(f.idx('elbow', s));
       return { ok: false, faults: [sideOffset(hp, sh, ft, el) > 0 ? 'bassin' : 'fesses'] };
@@ -309,6 +331,7 @@ export const ANALYZERS = {
 };
 
 const TOL = { strict: -6, normal: 0, tolerant: 10 };
+const MARGE = { strict: 4, normal: 12, tolerant: 16 };
 const CONNECTIONS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32], [27, 31], [28, 32]];
 
 // ───────────── Composant caméra ─────────────
@@ -329,6 +352,7 @@ export class CameraCoach {
         <div class="cam-overlay"></div>
       </div>
       <div class="cam-bar">
+        <div class="cam-angle"></div>
         <div class="cam-reps"></div>
         <div class="cam-score"></div>
       </div>`;
@@ -341,6 +365,7 @@ export class CameraCoach {
     this.$cue = this.el.querySelector('.cam-cue');
     this.$overlay = this.el.querySelector('.cam-overlay');
     this.$reps = this.el.querySelector('.cam-reps');
+    this.$angle = this.el.querySelector('.cam-angle');
     this.$score = this.el.querySelector('.cam-score');
     this.running = false;
     this.paused = false;
@@ -361,12 +386,16 @@ export class CameraCoach {
     if (!ex?.cam) { this.a = null; this.overlay('Pas d’analyse caméra pour cet exercice — suis les consignes écrites.'); return false; }
     const base = ANALYZERS[ex.cam.a];
     this.P = { ...(ex.cam.p || {}) };
-    this.a = Object.assign(Object.create(base), { needs: [...base.needs] });
+    this.a = Object.assign(Object.create(base), { needs: [...base.needs], faults: { ...COMMUNES, ...base.faults } });
     this.a.rest = base.rest; this.a.start = base.start; this.a.work = this.P.work || base.work;
     if (base.setup) base.setup.call(this.a, this.P);
     if (this.a.kind === 'reps') {
       const tol = TOL[this.tolerance] || 0;
       this.a.work = this.a.dir === 'down' ? this.a.work + tol : this.a.work - tol;
+      // seuils orientés : le mouvement va toujours de REST (haut) vers WORK (bas)
+      const d = this.a.dir === 'down' ? 1 : -1, REST = this.a.rest * d, WORK = this.a.work * d;
+      const marge = this.tolerance === 'strict' ? MARGE.strict : Math.max(base.near || 0, MARGE[this.tolerance] || 12);
+      this.lim = { d, REST, START: this.a.start * d, WORK, NEAR: WORK + Math.min(marge, 0.3 * (REST - WORK)) };
     }
     this.overlay('');
     this.reset();
@@ -378,7 +407,9 @@ export class CameraCoach {
     this.count = 0; this.partials = 0; this.reps = []; this.faultCount = {};
     this.holdGood = 0; this.holdTotal = 0; this.lastT = null;
     this.goodStreak = 0; this.readyAt = 0; this.targetFired = false; this.announcedReady = false;
-    this.smooth = {}; this.missingSince = null; this.viewWarnAt = 0;
+    this.smooth = {}; this.samples = {}; this.cal = []; this.missingSince = null; this.viewWarnAt = 0;
+    this.sideLock = null; this.sideSince = null; this.badSince = null; this.angleAt = 0;
+    if (this.$angle) this.$angle.textContent = '';
     if (this.$n) { this.$n.textContent = '0'; this.$t.textContent = this.target ? `/ ${this.target * (this.side ? 2 : 1)}` : ''; this.$reps.innerHTML = ''; this.$score.textContent = ''; this.cue(''); }
   }
 
@@ -455,10 +486,26 @@ export class CameraCoach {
     this.process(res, performance.now() / 1000);
   }
 
-  ema(key, val, alpha = 0.5) {
+  /** Filtre : médiane sur ~0,15 s (élimine les sauts d'une image) puis lissage indépendant du nombre d'images/s. */
+  filter(key, val, t, dt, tau = 0.06) {
+    const q = (this.samples[key] = (this.samples[key] || []).filter((x) => t - x.t < 0.17));
+    q.push({ t, v: val });
+    const sorted = q.map((x) => x.v).sort((a, b) => a - b), n = sorted.length;
+    const med = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
     const prev = this.smooth[key];
-    const v = prev == null ? val : prev + alpha * (val - prev);
-    this.smooth[key] = v; return v;
+    return (this.smooth[key] = prev == null ? med : prev + (1 - Math.exp(-(dt || 0.033) / tau)) * (med - prev));
+  }
+
+  /** Côté analysé : gardé pendant toute la répétition (en changer en plein mouvement faussait le compte). */
+  pickSide(f, needs, t) {
+    const score = (s) => Math.min(...needs.map((n) => f.vis(n, s)));
+    const best = score(0) >= score(1) ? 0 : 1;
+    if (this.sideLock == null) this.sideLock = best;
+    else if (best !== this.sideLock && this.st.phase !== 'moving' && score(best) - score(this.sideLock) > 0.12) {
+      this.sideSince = this.sideSince ?? t;
+      if (t - this.sideSince > 0.4) { this.sideLock = best; this.sideSince = null; this.smooth = {}; this.samples = {}; }
+    } else this.sideSince = null;
+    return this.sideLock;
   }
 
   process(res, t) {
@@ -473,15 +520,16 @@ export class CameraCoach {
 
     const ar = this.canvas.width / this.canvas.height || 16 / 9;
     const f = features(lm, lw, ar);
-    const s = pickSide(f, a.needs);
+    const s = this.pickSide(f, a.needs, t);
     // Visibilité
-    const missing = a.needs.filter((n) => (a.both ? Math.min(f.vis(n, 0), f.vis(n, 1)) : f.vis(n, s)) < 0.45);
+    const missing = a.needs.filter((n) => (a.both ? Math.min(f.vis(n, 0), f.vis(n, 1)) : f.vis(n, s)) < (n === 'wrist' ? 0.35 : 0.45));
     if (missing.length) {
       this.missingSince = this.missingSince ?? t;
       if (t - this.missingSince > 0.6) {
-        const txt = `Je ne vois pas bien tes ${missing.map((m) => NOMS[m]).join(', ')} : recule ou ajuste le Mac`;
+        const txt = `Je ne vois pas bien tes ${missing.map((m) => NOMS[m]).join(', ')} : recule ou ajuste ${APPAREIL}`;
         this.status(txt, 'warn');
       }
+      if (t - this.missingSince > 1.5) { this.st.phase = 'idle'; this.st.rep = null; this.sideLock = null; }
       this.draw(lm, []);
       return;
     }
@@ -500,13 +548,14 @@ export class CameraCoach {
 
     if (a.kind === 'hold') return this.processHold(f, s, lm, t, dt);
 
-    const raw = a.metric(f, s);
-    const m = this.ema('m', raw, 0.55);
-    const lean = this.ema('lean', f.torsoLean, 0.5);
-    const d = a.dir === 'down' ? 1 : -1;
-    const v = m * d, REST = a.rest * d, START = a.start * d, WORK = a.work * d;
+    const m = this.filter('m', a.metric(f, s, this.cal), t, dt);
+    const lean = this.filter('lean', f.torsoLean, t, dt);
+    const { d, REST, START, WORK, NEAR } = this.lim;
+    const v = m * d;
     const st = this.st;
     let frameFaults = [];
+    if (t - this.angleAt > 0.15) { this.angleAt = t; this.$angle.textContent = `${a.mesure} ${Math.round(m)}° · objectif ${Math.round(a.work)}°`; }
+    const newRep = (debut = t) => ({ t0: t, debut, peak: v, peakRaw: m, tPeak: t, ref: v, back: v, holdWork: 0, frames: 0, ft: {}, leanMin: lean, leanMax: lean });
 
     if (st.phase === 'idle') {
       if (v >= REST) { st.phase = 'ready'; this.readyAt = t; a.onReady?.(f, st); }
@@ -516,9 +565,12 @@ export class CameraCoach {
         this.announcedReady = true;
         this.status('Je te vois ✔ Tu peux commencer', 'good');
       }
+      st.top = Math.max(st.top ?? v, v);
+      if (v > st.top - 6) st.leftTop = t;
       if (v < START) {
         st.phase = 'moving';
-        st.rep = { t0: t, peak: v, peakRaw: m, tPeak: t, reached: false, holdWork: 0, frames: 0, ff: {}, leanMin: lean, leanMax: lean };
+        st.rep = newRep(st.leftTop ?? t); // vrai début du geste, pour juger la vitesse
+        st.top = null;
         this.status('…', '');
       } else if (this.target && this.count >= this.target * (this.side ? 2 : 1) && !this.targetFired && t - this.readyAt > 2.5) {
         this.targetFired = true;
@@ -527,30 +579,47 @@ export class CameraCoach {
     } else if (st.phase === 'moving') {
       const r = st.rep;
       r.frames++;
-      if (v < r.peak) { r.peak = v; r.peakRaw = m; r.tPeak = t; r.kneeAtPeak = f.knee[s]; r.abdAtPeak = (f.abd[0] + f.abd[1]) / 2; }
-      if (v <= WORK) { if (!r.reached) { r.reached = true; } r.holdWork += dt; }
+      if (v < r.peak) { r.peak = v; r.peakRaw = m; r.back = v; r.kneeAtPeak = f.knee[s]; r.armAtPeak = Math.max(f.arm2[0], f.arm2[1], f.arm3[0], f.arm3[1]); }
+      r.back = Math.max(r.back, v);
+      // la pause en bas (ou en haut) ne compte pas dans la vitesse
+      if (a.eccFirst ? v < r.ref - 4 : v < r.peak + 4) { r.tPeak = t; r.ref = v; }
+      if (v <= WORK) r.holdWork += dt;
       r.leanMin = Math.min(r.leanMin, lean); r.leanMax = Math.max(r.leanMax, lean);
       frameFaults = a.frame ? a.frame(f, s, m, this.P, st) : [];
-      for (const k of frameFaults) r.ff[k] = (r.ff[k] || 0) + 1;
-      if (frameFaults.length) {
+      for (const k of frameFaults) r.ft[k] = (r.ft[k] || 0) + dt;
+      // on ne parle d'un défaut en direct que s'il dure
+      this.badSince = frameFaults.length ? this.badSince ?? t : null;
+      if (this.badSince != null && t - this.badSince > 0.3) {
         const fz = a.faults[frameFaults[0]];
         this.status(fz.msg, fz.minor ? 'warn' : 'bad');
-      } else this.status(r.reached ? 'Bien ✔' : (a.eccFirst ? 'Descends…' : 'Monte…'), r.reached ? 'good' : '');
+      } else this.status(r.peak <= WORK ? 'Bien ✔' : (a.eccFirst ? 'Descends…' : 'Monte…'), r.peak <= WORK ? 'good' : '');
+      const amp = REST - r.peak;
       if (v >= REST) { st.phase = 'ready'; this.readyAt = t; this.finishRep(r, t, f, s); }
-      else if (t - r.t0 > 15) { st.phase = 'idle'; st.rep = null; }
+      else if (r.peak <= NEAR && r.back - r.peak > 0.55 * amp && r.back - v > Math.max(10, 0.2 * amp)) {
+        // nouvelle répétition entamée sans être revenu tout au départ : on compte quand même la précédente
+        this.finishRep(r, t, f, s, true);
+        st.rep = newRep();
+      } else if (t - r.t0 > 20) { st.phase = 'idle'; st.rep = null; }
     }
     this.draw(lm, frameFaults.flatMap((k) => (a.faults[k]?.j || []).map((n) => f.idx(n, s))).concat(frameFaults.length && a.both ? frameFaults.flatMap((k) => (a.faults[k]?.j || []).map((n) => f.idx(n, 1 - s))) : []));
   }
 
-  finishRep(r, t, f, s) {
-    const a = this.a;
+  finishRep(r, t, f, s, retour = false) {
+    const a = this.a, { REST, WORK, NEAR } = this.lim;
+    const dur = t - r.t0;
+    // petit ajustement de position : ce n'est pas une répétition ratée, on n'en parle pas
+    if (dur < 0.4 || REST - r.peak < 0.5 * (REST - WORK)) return;
+    r.reached = r.peak <= NEAR;
     r.t1 = t;
     r.leanRange = r.leanMax - r.leanMin;
-    const toWork = r.tPeak - r.t0, back = t - r.tPeak;
+    // on ne voit pas les tout premiers et derniers degrés du geste : durée remise à l'échelle
+    const toWork = (r.tPeak - r.debut) * 1.35, back = (t - r.tPeak) * 1.6;
     r.ecc = a.eccFirst ? toWork : back;
-    const faults = Object.entries(r.ff).filter(([, n]) => n >= Math.max(3, r.frames * 0.2)).map(([k]) => k);
+    const faults = Object.entries(r.ft).filter(([k, sec]) => sec >= Math.max(0.3, (a.faults[k].part ?? 0.25) * dur)).map(([k]) => k);
     if (a.end && r.reached) for (const k of a.end(r, this.P, f, s)) if (!faults.includes(k)) faults.push(k);
-    if (r.t1 - r.t0 < 0.35) return; // bruit
+    if (r.reached && r.peak > WORK) faults.push('presque');
+    if (retour) faults.push('retour');
+    faults.sort((x, y) => !!a.faults[x].minor - !!a.faults[y].minor); // le plus important d'abord
     let q;
     if (!r.reached) { faults.unshift('partiel'); q = 'bad'; }
     else if (faults.some((k) => !a.faults[k]?.minor)) q = 'bad';
@@ -572,7 +641,7 @@ export class CameraCoach {
     // Retour immédiat
     const main = faults[0] ? a.faults[faults[0]] : null;
     if (!counted) {
-      this.cue(`Non comptée — ${main.msg}`, 'bad');
+      this.cue(`Non comptée (${Math.round(r.peakRaw)}°, objectif ${Math.round(a.work)}°) — ${main.msg}`, 'bad');
       this.goodStreak = 0;
     } else if (main) {
       this.cue(main.msg, main.minor ? 'warn' : 'bad');
@@ -590,7 +659,9 @@ export class CameraCoach {
 
   processHold(f, s, lm, t, dt) {
     const a = this.a;
-    const { ok, faults } = a.check(f, s, this.P);
+    const seen = a.check(f, s, this.P);
+    this.badSince = seen.ok ? null : this.badSince ?? t;
+    const ok = seen.ok || (this.holdGood > 0 && t - this.badSince < 0.5), faults = seen.faults;
     this.holdTotal += dt;
     if (ok) {
       this.holdGood += dt;

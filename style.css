@@ -306,6 +306,7 @@ details summary { cursor: pointer; font-weight: 700; }
 .cam-reps { display: flex; gap: 5px; flex-wrap: wrap; }
 .chip { width: 26px; height: 26px; border-radius: 9px; display: grid; place-items: center; font-weight: 900; font-size: 13px; }
 .chip.q-good { background: rgba(16,185,129,.16); color: #047857; } .chip.q-ok { background: rgba(245,158,11,.18); color: #b45309; } .chip.q-bad { background: rgba(239,68,105,.15); color: #be123c; }
+.cam-angle { color: var(--text2); font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cam-score { color: var(--text2); font-weight: 750; white-space: nowrap; }
 .wk-cam { position: sticky; top: 92px; align-self: start; }
 .wk-cam-tip { color: var(--muted); font-size: 13px; margin-top: 8px; }
@@ -538,3 +539,9 @@ textarea { font: inherit; color: var(--text); background: rgba(255,255,255,.75);
 .boss-hud { overflow: visible; }
 .boss-hud .dmg { top: 120%; }
 .boss-hud .dmg.count { top: 160%; }
+
+/* Écran de verrouillage */
+.lock { width: min(380px, calc(100vw - 32px)); margin: 14vh auto 0; text-align: center; display: flex; flex-direction: column; gap: 14px; align-self: start; justify-self: center; height: auto; }
+.lock h1 { font-size: 26px; margin: 0; }
+.lock .field { text-align: left; }
+.lock-ico { color: var(--accent, #0a84ff); }
