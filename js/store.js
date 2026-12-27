@@ -14,7 +14,7 @@ export function defaults() {
       days: [1, 3, 5], time: '18:30', duration: 30,
       remindBefore: 15, insistent: true, nudge: true,
       hydration: { enabled: false, start: '09:00', end: '21:00', every: 120 },
-      voice: true, tone: 'motivant', camQuality: 'full', tolerance: 'normal', camOn: false,
+      tone: 'motivant', camQuality: 'full', tolerance: 'normal', camOn: false,
     },
     program: { startDate: null, levels: {}, strikes: {} },
     logs: [], measurements: [], tests: [], water: {}, history: [], meta: {},

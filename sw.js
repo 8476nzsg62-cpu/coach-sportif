@@ -1,5 +1,5 @@
 // Garde l'appli sur le téléphone pour qu'elle marche sans Internet.
-const VERSION = 'coach-20261213192500';
+const VERSION = 'coach-20261227112159';
 const FILES = [
   './',
   'index.html',
@@ -26,7 +26,7 @@ const FILES = [
 const CDN = ['cdn.jsdelivr.net', 'storage.googleapis.com'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()

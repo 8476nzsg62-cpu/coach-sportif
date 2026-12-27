@@ -7,7 +7,7 @@ import {
   ctxFrom, ladder, currentExercise, available, dateStr, parseDate, mondayOf, addDays, isoDay, JOURS, JOURS_COURT, buildSession,
 } from './program.js';
 import { CameraCoach, ANALYZERS } from './pose.js';
-import { say, setVoiceEnabled } from './coach.js';
+import { armSound, beepEnd } from './coach.js';
 import { icon, ring } from './icons.js';
 import { rankCard, rankBadge, rankInfo, updateRank, rankById, RANKS, coefOf } from './rank.js';
 import { heroInfo, questsFor, claimQuests, camRep, camHold, BOSSES, bossUnlocked, damage, holdDamage, bossWin, rpg } from './rpg.js';
@@ -564,10 +564,10 @@ function arenaPage(root, query) {
       <div class="cam-main"></div>
     </div>
   </div>`;
-  freeCam = freeCam || new CameraCoach({ quality: d.settings.camQuality, tolerance: d.settings.tolerance, voice: d.settings.voice });
-  freeCam.voice = d.settings.voice; freeCam.tolerance = d.settings.tolerance; freeCam.paused = false;
+  freeCam = freeCam || new CameraCoach({ quality: d.settings.camQuality, tolerance: d.settings.tolerance });
+  freeCam.tolerance = d.settings.tolerance; freeCam.paused = false;
   freeCam.attach(root.querySelector('.cam-main'));
-  const st = { hp: b.hp, running: false, done: false, combo: 0, good: 0, ok: 0, bad: 0, hold: 0, t0: 0, crits: 0, half: false };
+  const st = { hp: b.hp, running: false, done: false, combo: 0, good: 0, ok: 0, bad: 0, hold: 0, t0: 0 };
   const $ = (q) => root.querySelector(q);
   const draw = () => {
     const left = st.running ? b.secs - (Date.now() - st.t0) / 1000 : b.secs;
@@ -593,9 +593,7 @@ function arenaPage(root, query) {
       const dmg = damage(q, exId, st.combo); st.hp -= dmg; shake();
       const crit = q === 'good' && st.combo >= 3;
       float(crit ? `CRITIQUE −${dmg}` : `−${dmg}`, crit ? 'crit' : '');
-      if (crit && st.crits++ % 4 === 0) say('Coup critique !', { interrupt: false });
     }
-    if (!st.half && st.hp <= b.hp / 2) { st.half = true; say('Il faiblit, continue !', { interrupt: false }); }
     draw(); save();
     if (st.hp <= 0) end(true);
   };
@@ -608,12 +606,11 @@ function arenaPage(root, query) {
   };
   const end = (win) => {
     if (st.done) return;
-    st.done = true; st.running = false; clearInterval(fightTimer); delete window.__arena; document.body.classList.remove('fighting');
+    st.done = true; st.running = false; clearInterval(fightTimer); beepEnd(); delete window.__arena; document.body.classList.remove('fighting');
     const secs = Math.round((Date.now() - st.t0) / 1000);
     freeCam.stop();
     if (win) {
       const res = bossWin(d, b, secs); save(true);
-      say(`Victoire ! ${b.nom} est vaincu.`, { interrupt: true });
       const nextB = BOSSES[bi + 1];
       const m = modal(`<div class="victory" style="--b1:${b.c1};--b2:${b.c2}"><div class="em">🏆</div><h2>Victoire !</h2>
         <p class="muted">${esc(b.nom)} vaincu en <b>${mmss(secs)}</b> · ${st.good} reps parfaites, ${st.ok} correctes, ${st.bad} ratées.</p>
@@ -625,7 +622,6 @@ function arenaPage(root, query) {
       m.el.querySelectorAll('[data-close]').forEach((a) => a.addEventListener('click', () => m.close()));
     } else {
       save(true);
-      say('Le boss a résisté. Retente, tu vas l’avoir.', { interrupt: true });
       const m = modal(`<div class="victory lose"><div class="em">${b.em}</div><h2>Le boss a résisté…</h2>
         <p class="muted">Il lui restait <b>${Math.ceil(st.hp)} PV</b> sur ${b.hp}. Astuce : des reps propres et régulières font monter le combo, et un exercice plus dur frappe plus fort.</p>
         <div class="row" style="justify-content:center"><button class="btn primary" data-a="retry">Revanche ⚔️</button><a class="btn" href="#camera?mode=arene" data-close>Retour à l’Arène</a></div></div>`);
@@ -636,13 +632,13 @@ function arenaPage(root, query) {
   const btn = $('#fight');
   btn.onclick = async () => {
     if (st.running || st.done) return;
+    armSound();
     btn.disabled = true; $('#ex').disabled = true;
     if (!freeCam.running) await freeCam.start();
     if (!freeCam.running && !window.__arenaTest) { btn.disabled = false; $('#ex').disabled = false; return; }
     freeCam.reset?.();
     freeCam.setExercise(exId, { onRep: (e) => hit(e.q || 'ok'), onHold: (e) => holdHit(e.good || 0) });
-    for (const n of [3, 2, 1]) { float(String(n), 'count'); say(String(n), { interrupt: true }); await sleep(900); }
-    say('Combat !', { interrupt: true });
+    for (const n of [3, 2, 1]) { float(String(n), 'count'); await sleep(900); }
     st.running = true; st.t0 = Date.now(); btn.textContent = 'Combat en cours…'; document.body.classList.add('fighting');
     window.__arena = { hit, holdHit };
     fightTimer = setInterval(() => { draw(); if (b.secs - (Date.now() - st.t0) / 1000 <= 0) end(false); }, 250);
@@ -662,7 +658,7 @@ export function cameraPage(root, query = {}) {
       <div class="eyebrow">${icon('sparkle', 14)} Analyse en direct</div>
       <h1>Coach caméra</h1>
       ${modeTabs('libre')}
-      <p class="muted">Choisis un exercice, pose ton ${onMac ? 'Mac' : 'téléphone'} à 2–3 m, et fais tes répétitions : le coach compte, juge chaque rep et te corrige à voix haute. Tout est analysé <b>sur l’appareil</b>, aucune image n’est envoyée.</p>
+      <p class="muted">Choisis un exercice, pose ton ${onMac ? 'Mac' : 'téléphone'} à 2–3 m, et fais tes répétitions : le coach compte, juge chaque rep et affiche les corrections à l’écran. Tout est analysé <b>sur l’appareil</b>, aucune image n’est envoyée.</p>
       <div class="cam-page">
         <div class="cam-side card">
           <label class="field"><span>Exercice</span><select id="ex">${Object.entries(PATTERNS).map(([pt, nom]) => {
@@ -678,8 +674,7 @@ export function cameraPage(root, query = {}) {
         <div class="cam-main"></div>
       </div>
     </div>`;
-  freeCam = freeCam || new CameraCoach({ quality: d.settings.camQuality, tolerance: d.settings.tolerance, voice: d.settings.voice });
-  freeCam.voice = d.settings.voice;
+  freeCam = freeCam || new CameraCoach({ quality: d.settings.camQuality, tolerance: d.settings.tolerance });
   freeCam.tolerance = d.settings.tolerance;
   freeCam.paused = false;
   freeCam.attach(root.querySelector('.cam-main'));
@@ -697,7 +692,7 @@ export function cameraPage(root, query = {}) {
   setEx();
   root.querySelector('#ex').onchange = (e) => { exId = e.target.value; setEx(); };
   root.querySelector('#tol').onchange = (e) => { d.settings.tolerance = e.target.value; freeCam.tolerance = e.target.value; save(); setEx(); };
-  root.querySelector('#rst').onclick = () => { freeCam.reset(); showSum(); say('Nouvelle série', { interrupt: true }); };
+  root.querySelector('#rst').onclick = () => { freeCam.reset(); showSum(); };
   const go = root.querySelector('#go');
   const upd = () => { go.innerHTML = freeCam.running ? `${icon('stop', 16)} Arrêter la caméra` : `${icon('camera', 16)} Démarrer la caméra`; };
   upd();
@@ -934,12 +929,12 @@ export async function reglages(root, { editProfile }) {
       <form class="card" id="coachf">
         <h3>Coach</h3>
         <div class="grid3">
-          <label class="field"><span>Ton</span><select name="tone">${[['bienveillant', '🤗 Bienveillant'], ['motivant', '🔥 Motivant'], ['cash', '🪖 Cash']].map(([v, l]) => `<option ${s.tone === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>
+          ${NOSERVER ? '' : `<label class="field"><span>Ton</span><select name="tone">${[['bienveillant', '🤗 Bienveillant'], ['motivant', '🔥 Motivant'], ['cash', '🪖 Cash']].map(([v, l]) => `<option ${s.tone === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>`}
           ${CAN_CAM ? `<label class="field"><span>Précision caméra</span><select name="camQuality"><option value="full" ${s.camQuality === 'full' ? 'selected' : ''}>Haute (recommandé)</option><option value="lite" ${s.camQuality === 'lite' ? 'selected' : ''}>Rapide (Mac ancien)</option></select></label>
           <label class="field"><span>Exigence caméra</span><select name="tolerance">${[['strict', 'Stricte'], ['normal', 'Normale'], ['tolerant', 'Tolérante']].map(([v, l]) => `<option ${s.tolerance === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>` : ''}
         </div>
-        <label class="check"><input type="checkbox" name="voice" ${s.voice ? 'checked' : ''}> Coach vocal (annonces, comptage, corrections)</label>
-        <div class="row end"><button type="button" class="btn" data-act="vtest">🔊 Tester la voix</button><button class="btn primary">Enregistrer</button></div>
+        <p class="hint">Pendant la séance, aucune voix : juste un signal à la fin de chaque exercice, et ta musique continue. Sur iPhone, enlève le mode silencieux pour l’entendre.</p>
+        <div class="row end"><button type="button" class="btn" data-act="stest">🔔 Tester le signal</button><button class="btn primary">Enregistrer</button></div>
       </form>
       <div class="card">
         <h3>Ajuster mes niveaux</h3>
@@ -981,11 +976,10 @@ export async function reglages(root, { editProfile }) {
   root.querySelector('#coachf').onsubmit = (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    Object.assign(s, { tone: fd.get('tone'), camQuality: fd.get('camQuality'), tolerance: fd.get('tolerance'), voice: !!fd.get('voice') });
-    setVoiceEnabled(s.voice);
+    Object.assign(s, { tone: fd.get('tone') || s.tone, camQuality: fd.get('camQuality'), tolerance: fd.get('tolerance') });
     save(true); msg('Coach mis à jour ✓');
   };
-  root.querySelector('[data-act="vtest"]').onclick = () => { setVoiceEnabled(true); say(`Salut ${d.profile.prenom} ! C’est ton coach. On va faire du bon travail ensemble.`, { interrupt: true }); };
+  root.querySelector('[data-act="stest"]').onclick = beepEnd;
   if (!NOSERVER) root.querySelector('[data-act="ntest"]').onclick = () => api('/api/notify', { kind: 'test' }).then(() => msg('Notification envoyée')).catch(() => msg('Serveur injoignable'));
   if (onMac && !NOSERVER) root.querySelector('[data-act="dtest"]').onclick = () => api('/api/notify', { kind: 'dialog' }).then(() => msg('Fenêtre envoyée')).catch(() => msg('Serveur injoignable'));
   root.querySelectorAll('[data-lvl]').forEach((sel) => sel.onchange = () => { d.program.levels[sel.dataset.lvl] = +sel.value; save(); msg('Niveau mis à jour ✓'); });

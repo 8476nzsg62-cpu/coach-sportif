@@ -3,7 +3,7 @@
 import { store, save } from './store.js';
 import { byId, PATTERNS, ZONES, EQUIPEMENT } from './exercises.js';
 import { buildSession, applyProgression, dateStr, nextSessionKey, TEMPLATES } from './program.js';
-import { say, beepGo, beepTick, beepEnd, phrase, keepAwake } from './coach.js';
+import { beepEnd, keepSoundReady, keepAwake } from './coach.js';
 import { CameraCoach } from './pose.js';
 import { secureCamBox, camTip, ask } from './views.js';
 import { CAN_CAM } from './env.js';
@@ -13,7 +13,6 @@ import { camRep, sessionRewards, levelOf, rpg } from './rpg.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
-const tone = () => store.data.settings.tone || 'motivant';
 
 let W = null;        // séance en cours
 let cam = null;      // coach caméra (persistant)
@@ -30,13 +29,12 @@ export function leaveWorkout() {
   clearTimers(); clearInterval(elapsedTimer); elapsedTimer = null;
   if (cam) { cam.stop(); }
   keepAwake(false);
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  keepSoundReady(false);
 }
 
 function getCam() {
-  if (!cam) cam = new CameraCoach({ quality: store.data.settings.camQuality, tolerance: store.data.settings.tolerance, voice: store.data.settings.voice });
+  if (!cam) cam = new CameraCoach({ quality: store.data.settings.camQuality, tolerance: store.data.settings.tolerance });
   cam.tolerance = store.data.settings.tolerance;
-  cam.voice = store.data.settings.voice;
   return cam;
 }
 
@@ -52,7 +50,7 @@ export function renderWorkout(root, goto) {
   if (!W && act?.session) {
     W = { session: act.session, idx: act.idx, log: act.log, diffPending: act.diffPending, goto };
   }
-  if (W) { W.root = root; W.goto = goto; startElapsed(); keepAwake(true); return drawStep(); }
+  if (W) { W.root = root; W.goto = goto; startElapsed(); keepAwake(true); keepSoundReady(true); return drawStep(); }
   renderCheckin(root, goto);
 }
 
@@ -123,8 +121,8 @@ function start(root, goto, session, opts) {
   };
   W = { session, idx: 0, log, root, goto, diffPending: null };
   keepAwake(true);
+  keepSoundReady(true);
   startElapsed();
-  say(phrase(tone(), 'start'), { interrupt: true });
   drawStep();
 }
 
@@ -230,12 +228,10 @@ function stepMoves(step) {
   };
   const nextMove = () => {
     mi++;
-    if (mi >= step.moves.length) { beepEnd(); return next(); }
+    if (mi >= step.moves.length) return next();
     left = step.moves[mi].secs; end = Date.now() + left * 1000;
-    beepGo(); say(step.moves[mi].nom, { interrupt: true });
     draw();
   };
-  say(`${isWarm ? 'Échauffement' : 'Retour au calme'}. ${step.moves[0].nom}`, { interrupt: true });
   draw();
   timers.push(setInterval(() => {
     if (paused) return;
@@ -243,8 +239,7 @@ function stepMoves(step) {
     if (l !== left) {
       left = l;
       const t = W.root.querySelector('#t'); if (t) t.textContent = Math.max(0, l);
-      if (l <= 3 && l > 0) beepTick();
-      if (l <= 0) nextMove();
+      if (l <= 0) { beepEnd(); nextMove(); }
     }
   }, 200));
 }
@@ -265,20 +260,16 @@ function stepWater(step) {
     ${diffPicker()}`, { withCam: showCam });
   bindCommon(); bindDiff();
   if (showCam) attachCam(true);
-  say(phrase(tone(), 'water'), { interrupt: !W.diffPending });
   W.root.querySelector('[data-act="drank"]').onclick = () => {
     W.log.water_ml += step.ml;
     const k = dateStr(); store.data.water[k] = (store.data.water[k] || 0) + step.ml;
     W.diffPending = null; next();
   };
   W.root.querySelector('[data-act="skip"]').onclick = () => { W.diffPending = null; next(); };
-  let reminded = 0;
   timers.push(setInterval(() => {
     const l = Math.ceil((end - Date.now()) / 1000);
     const t = W.root.querySelector('#t');
     if (t) t.textContent = l > 0 ? l : '✓';
-    if (l === 0 && !reminded) { reminded = 1; beepTick(); say('Quand tu as bu, clique sur j’ai bu.', { ifIdle: true }); }
-    if (l < -40 && reminded === 1) { reminded = 2; say('N’oublie pas de boire !', { ifIdle: true }); }
   }, 250));
 }
 
@@ -355,10 +346,6 @@ function stepSet(step) {
     </div>`, { withCam: hasCam && camOn });
   bindCommon();
 
-  // Annonce vocale
-  const sideTxt = ex.side ? ' par côté' : '';
-  say(`${firstSet ? ex.nom : `Série ${step.set}`}. ${step.target} ${isHold ? 'secondes' : 'répétitions'}${sideTxt}.${firstSet ? ` ${ex.cues[0]}.` : ''}`, { interrupt: true });
-
   // Caméra
   if (hasCam && camOn) {
     attachCam(false);
@@ -375,7 +362,6 @@ function stepSet(step) {
       },
       onTarget: (sm) => {
         if (isHold) { if (holdState.running) stopHold(true); return; }
-        say('Objectif atteint, série terminée !', { interrupt: false });
         complete({ reps: ex.side ? Math.floor(sm.count / 2) : sm.count });
       },
       onHold: () => {},
@@ -406,28 +392,21 @@ function stepSet(step) {
       btn().textContent = '✋ J’ai lâché'; btn().dataset.act = 'hstop';
       btn().onclick = () => stopHold(false);
       const t0 = Date.now();
-      let lastLeft = null;
-      beepGo(); say('Go !', { interrupt: true });
       timers.push(setInterval(() => {
         const el = useCamHold ? (cam?.holdGood || 0) : (Date.now() - t0) / 1000;
         holdState.elapsed = el;
         const left = Math.max(0, Math.ceil(step.target - el));
         if (ht()) ht().textContent = left;
-        if (left !== lastLeft) {
-          lastLeft = left;
-          if (left <= 3 && left > 0) beepTick();
-          if (left === Math.round(step.target / 2) && step.target >= 20) say('La moitié, tiens bon !', { ifIdle: true });
-        }
         if (!useCamHold && el >= step.target) stopHold(true);
       }, 250));
     };
     const countdown = () => {
       let n = 3;
+      if (holdState.side && hs()) hs().textContent = 'Côté droit';
       if (ht()) ht().textContent = n;
-      say('Prêt ? Trois', { interrupt: true });
       const it = setInterval(() => {
         n--;
-        if (n > 0) { if (ht()) ht().textContent = n; beepTick(); } else { clearInterval(it); run(); }
+        if (n > 0) { if (ht()) ht().textContent = n; } else { clearInterval(it); run(); }
       }, 1000);
       timers.push(it);
     };
@@ -437,11 +416,10 @@ function stepSet(step) {
       clearTimers();
       const secs = reached ? step.target : Math.round(holdState.elapsed);
       holdState.results.push(secs);
-      beepEnd();
       if (ex.side && holdState.side === 0) {
+        beepEnd();
         holdState.side = 1; holdState.running = false;
-        say('Changement de côté. Côté droit dans 5 secondes.', { interrupt: true });
-        if (hs()) hs().textContent = 'Côté droit';
+        if (hs()) hs().textContent = 'Côté droit dans 5 secondes';
         if (ht()) ht().textContent = step.target;
         if (btn()) { btn().textContent = '▶︎ Démarrer le côté droit'; btn().dataset.act = 'hstart'; btn().onclick = () => { if (counting || holdState.running) return; counting = true; clearTimers(); if (useCamHold) cam.reset(); countdown(); }; }
         timers.push(setTimeout(() => { if (counting || holdState.running) return; counting = true; if (useCamHold) cam.reset(); countdown(); }, 5000));
@@ -463,7 +441,6 @@ function stepSet(step) {
     entry.sets.push(set);
     W.diffPending = { ei, si: entry.sets.length - 1 };
     beepEnd();
-    if (!sm) say(phrase(tone(), 'setDone'), { interrupt: false });
     next();
   }
 }
@@ -488,16 +465,13 @@ function stepRest(step) {
   if (showCam) attachCam(true);
   W.root.querySelector('[data-act="add"]').onclick = () => { end += 15000; };
   W.root.querySelector('[data-act="skip"]').onclick = () => { W.diffPending = null; next(); };
-  if (step.secs >= 40) say(`Repos, ${step.secs} secondes.`, { ifIdle: true });
-  let last = step.secs, announced = false;
+  let last = step.secs;
   timers.push(setInterval(() => {
     const l = Math.ceil((end - Date.now()) / 1000);
     if (l === last) return;
     last = l;
     const t = W.root.querySelector('#t'); if (t) t.textContent = Math.max(0, l);
-    if (l === 10 && !announced) { announced = true; say(`Prépare-toi : ${nx.nom}`, { ifIdle: true }); }
-    if (l <= 3 && l > 0) beepTick();
-    if (l <= 0) { beepGo(); W.diffPending = null; next(); }
+    if (l <= 0) { W.diffPending = null; next(); }
   }, 200));
 }
 
@@ -523,10 +497,10 @@ function stepFinisher(step) {
   };
   const go = () => {
     k++;
-    if (k >= seq.length) { beepEnd(); say('Finisher terminé, énorme !', { interrupt: true }); return next(); }
+    if (seq[k - 1]?.work) beepEnd();
+    if (k >= seq.length) return next();
     const cur = seq[k];
     end = Date.now() + (cur.work ? step.work : step.rest) * 1000;
-    if (cur.work) { beepGo(); say(cur.m.nom, { interrupt: true }); } else say(`Récupère. Ensuite : ${cur.m.nom}`, { interrupt: true });
     draw();
   };
   draw();
@@ -536,8 +510,6 @@ function stepFinisher(step) {
     const l = Math.ceil((end - Date.now()) / 1000);
     if (l === last) return; last = l;
     const t = W.root.querySelector('#t'); if (t) t.textContent = Math.max(0, l);
-    if (l <= 3 && l > 0) beepTick();
-    if (seq[k]?.work && l === 15) say(phrase(tone(), 'push'), { ifIdle: true });
     if (l <= 0) go();
   }, 200));
 }
@@ -571,7 +543,6 @@ function renderSummary() {
   const reps = log.exercises.reduce((a, e) => a + e.sets.reduce((b, s) => b + (byId[e.id].type === 'hold' ? 0 : (s.reps || 0) * (byId[e.id].side ? 2 : 1)), 0), 0);
   const camT = log.exercises.reduce((a, e) => a + e.cam.total, 0), camG = log.exercises.reduce((a, e) => a + e.cam.good, 0);
   let feeling = 4, pains = [];
-  say(phrase(tone(), 'end'), { interrupt: true });
   keepAwake(false);
   W.root.innerHTML = `
     <div class="page narrow">
@@ -616,8 +587,6 @@ function renderSummary() {
     const rc = updateRank(store.data, 'séance');
     const ri = rankInfo(store.data);
     save(true);
-    if (rc?.dir === 'up') setTimeout(() => say(`Promotion ! Tu passes rang ${rc.to}, ${rankById[rc.to].nom}. Énorme !`, { interrupt: true }), 300);
-    else if (rw.prs.length) setTimeout(() => say(`Nouveau record en ${rw.prs[0].nom} !`, { interrupt: true }), 300);
     const root = W.root;
     W = null; leaveWorkout();
     root.innerHTML = `

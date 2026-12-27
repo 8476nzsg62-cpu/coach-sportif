@@ -1,6 +1,5 @@
 // Coach caméra : détection de pose en direct (MediaPipe, 100 % local dans le navigateur),
 // comptage des répétitions et corrections de technique en temps réel.
-import { say } from './coach.js';
 import { byId } from './exercises.js';
 
 const MP_VER = '0.10.21';
@@ -103,10 +102,10 @@ export const ANALYZERS = {
     },
     end(r, P) { return r.ecc < (P.minEcc || 1.2) ? ['tempo'] : []; },
     faults: {
-      partiel: { msg: 'Pas assez bas : vise les cuisses parallèles au sol.', voice: 'Plus bas', j: ['hip', 'knee'] },
-      buste: { msg: 'Ton buste plonge : garde la poitrine haute et le regard devant.', voice: 'Poitrine haute', j: ['shoulder', 'hip'] },
-      valgus: { msg: 'Tes genoux rentrent vers l’intérieur : pousse-les vers l’extérieur.', voice: 'Genoux vers l’extérieur', j: ['knee'] },
-      tempo: { msg: 'Descente trop rapide : prends 3 secondes pour descendre.', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Pas assez bas : vise les cuisses parallèles au sol.', j: ['hip', 'knee'] },
+      buste: { msg: 'Ton buste plonge : garde la poitrine haute et le regard devant.', j: ['shoulder', 'hip'] },
+      valgus: { msg: 'Tes genoux rentrent vers l’intérieur : pousse-les vers l’extérieur.', j: ['knee'] },
+      tempo: { msg: 'Descente trop rapide : prends 3 secondes pour descendre.', minor: true, j: [] },
     },
   },
   lunge: {
@@ -116,9 +115,9 @@ export const ANALYZERS = {
     frame(f, s, m, P) { return f.view !== 'face' && m < 125 && f.torsoLean > (P.lean || 30) ? ['buste'] : []; },
     end(r, P) { return r.ecc < (P.minEcc || 1.0) ? ['tempo'] : []; },
     faults: {
-      partiel: { msg: 'Descends plus : le genou arrière doit frôler le sol.', voice: 'Plus bas', j: ['knee'] },
-      buste: { msg: 'Garde le buste plus droit.', voice: 'Buste droit', j: ['shoulder', 'hip'] },
-      tempo: { msg: 'Contrôle la descente, sans te laisser tomber.', voice: 'Contrôle', minor: true, j: [] },
+      partiel: { msg: 'Descends plus : le genou arrière doit frôler le sol.', j: ['knee'] },
+      buste: { msg: 'Garde le buste plus droit.', j: ['shoulder', 'hip'] },
+      tempo: { msg: 'Contrôle la descente, sans te laisser tomber.', minor: true, j: [] },
     },
   },
   rdl: {
@@ -128,9 +127,9 @@ export const ANALYZERS = {
     frame(f, s, m) { return m < 145 && f.knee[s] < 128 ? ['genoux'] : []; },
     end(r, P) { return r.ecc < (P.minEcc || 1.5) ? ['tempo'] : []; },
     faults: {
-      partiel: { msg: 'Va plus loin : pousse les fesses en arrière jusqu’à sentir l’étirement derrière les cuisses.', voice: 'Fesses en arrière', j: ['hip'] },
-      genoux: { msg: 'Tu plies trop les genoux, ça devient un squat : genoux presque fixes, ce sont les hanches qui reculent.', voice: 'Moins de genoux', j: ['knee'] },
-      tempo: { msg: 'Descends plus lentement, dos bien plat.', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Va plus loin : pousse les fesses en arrière jusqu’à sentir l’étirement derrière les cuisses.', j: ['hip'] },
+      genoux: { msg: 'Tu plies trop les genoux, ça devient un squat : genoux presque fixes, ce sont les hanches qui reculent.', j: ['knee'] },
+      tempo: { msg: 'Descends plus lentement, dos bien plat.', minor: true, j: [] },
     },
   },
   bridge: {
@@ -152,11 +151,11 @@ export const ANALYZERS = {
       return out;
     },
     faults: {
-      partiel: { msg: 'Monte plus haut : épaules, hanches et genoux alignés.', voice: 'Plus haut', j: ['hip'] },
-      cambre: { msg: 'Tu cambres le bas du dos : rentre les côtes et serre les fesses.', voice: 'Rentre les côtes', j: ['hip', 'shoulder'] },
-      pause: { msg: 'Marque une vraie pause en haut en serrant les fesses.', voice: 'Pause en haut', minor: true, j: [] },
-      pieds_loin: { msg: 'Rapproche un peu tes pieds de tes fesses.', voice: 'Pieds plus près', minor: true, j: ['ankle'] },
-      pieds_pres: { msg: 'Éloigne un peu tes pieds.', voice: 'Pieds plus loin', minor: true, j: ['ankle'] },
+      partiel: { msg: 'Monte plus haut : épaules, hanches et genoux alignés.', j: ['hip'] },
+      cambre: { msg: 'Tu cambres le bas du dos : rentre les côtes et serre les fesses.', j: ['hip', 'shoulder'] },
+      pause: { msg: 'Marque une vraie pause en haut en serrant les fesses.', minor: true, j: [] },
+      pieds_loin: { msg: 'Rapproche un peu tes pieds de tes fesses.', minor: true, j: ['ankle'] },
+      pieds_pres: { msg: 'Éloigne un peu tes pieds.', minor: true, j: ['ankle'] },
     },
   },
   pushup: {
@@ -173,10 +172,10 @@ export const ANALYZERS = {
     },
     end(r, P) { return r.ecc < (P.minEcc || 1.0) ? ['tempo'] : []; },
     faults: {
-      partiel: { msg: 'Descends plus bas : la poitrine près du sol (ou du support).', voice: 'Plus bas', j: ['elbow'] },
-      bassin: { msg: 'Ton bassin s’affaisse : serre les abdos et les fesses.', voice: 'Serre les abdos', j: ['hip'] },
-      fesses: { msg: 'Fesses trop hautes : aligne ton corps comme une planche.', voice: 'Descends les fesses', j: ['hip'] },
-      tempo: { msg: 'Descente trop rapide : 3 secondes pour descendre.', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Descends plus bas : la poitrine près du sol (ou du support).', j: ['elbow'] },
+      bassin: { msg: 'Ton bassin s’affaisse : serre les abdos et les fesses.', j: ['hip'] },
+      fesses: { msg: 'Fesses trop hautes : aligne ton corps comme une planche.', j: ['hip'] },
+      tempo: { msg: 'Descente trop rapide : 3 secondes pour descendre.', minor: true, j: [] },
     },
   },
   row: {
@@ -194,11 +193,11 @@ export const ANALYZERS = {
       return out;
     },
     faults: {
-      partiel: { msg: 'Tire plus haut : le coude doit dépasser ton dos.', voice: 'Tire plus haut', j: ['elbow'] },
-      penche: { msg: 'Penche-toi davantage : buste vers 45°, dos plat.', voice: 'Penche-toi', j: ['shoulder', 'hip'] },
-      elan: { msg: 'Ton buste bouge : reste immobile, seuls les bras travaillent.', voice: 'Buste immobile', j: ['shoulder', 'hip'] },
-      gainage: { msg: 'Garde le corps gainé et aligné.', voice: 'Gainage', j: ['hip'] },
-      tempo: { msg: 'Redescends lentement, contrôle la charge.', voice: 'Contrôle', minor: true, j: [] },
+      partiel: { msg: 'Tire plus haut : le coude doit dépasser ton dos.', j: ['elbow'] },
+      penche: { msg: 'Penche-toi davantage : buste vers 45°, dos plat.', j: ['shoulder', 'hip'] },
+      elan: { msg: 'Ton buste bouge : reste immobile, seuls les bras travaillent.', j: ['shoulder', 'hip'] },
+      gainage: { msg: 'Garde le corps gainé et aligné.', j: ['hip'] },
+      tempo: { msg: 'Redescends lentement, contrôle la charge.', minor: true, j: [] },
     },
   },
   press: {
@@ -213,10 +212,10 @@ export const ANALYZERS = {
       return out;
     },
     faults: {
-      partiel: { msg: 'Tends complètement les bras au-dessus de la tête.', voice: 'Bras tendus', j: ['elbow'] },
-      asym: { msg: 'Pousse les deux bras en même temps.', voice: 'Les deux bras ensemble', minor: true, j: ['wrist'] },
-      axe: { msg: 'Pousse vers le plafond, pas devant toi.', voice: 'Vers le plafond', j: ['elbow'] },
-      tempo: { msg: 'Redescends plus lentement.', voice: 'Contrôle', minor: true, j: [] },
+      partiel: { msg: 'Tends complètement les bras au-dessus de la tête.', j: ['elbow'] },
+      asym: { msg: 'Pousse les deux bras en même temps.', minor: true, j: ['wrist'] },
+      axe: { msg: 'Pousse vers le plafond, pas devant toi.', j: ['elbow'] },
+      tempo: { msg: 'Redescends plus lentement.', minor: true, j: [] },
     },
   },
   pike: {
@@ -226,9 +225,9 @@ export const ANALYZERS = {
     frame(f, s) { return f.vis('ankle', s) > 0.4 && f.hipA[s] > 125 ? ['hanches'] : []; },
     end(r) { return r.ecc < 1.0 ? ['tempo'] : []; },
     faults: {
-      partiel: { msg: 'Descends plus : la tête doit aller vers le sol.', voice: 'Plus bas', j: ['elbow'] },
-      hanches: { msg: 'Garde les fesses hautes : forme un V inversé.', voice: 'Fesses hautes', j: ['hip'] },
-      tempo: { msg: 'Descente plus lente.', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Descends plus : la tête doit aller vers le sol.', j: ['elbow'] },
+      hanches: { msg: 'Garde les fesses hautes : forme un V inversé.', j: ['hip'] },
+      tempo: { msg: 'Descente plus lente.', minor: true, j: [] },
     },
   },
   lateral: {
@@ -246,11 +245,11 @@ export const ANALYZERS = {
     onReady(f, st) { st.base = { earSh: (f.P(11).y - f.P(7).y + f.P(12).y - f.P(8).y) / 2 }; },
     end(r) { return r.ecc < 1.2 ? ['tempo'] : []; },
     faults: {
-      partiel: { msg: 'Monte jusqu’à hauteur d’épaules.', voice: 'Plus haut', j: ['elbow'] },
-      haut: { msg: 'Pas plus haut que les épaules.', voice: 'Pas plus haut', minor: true, j: ['elbow'] },
-      asym: { msg: 'Monte les deux bras à la même hauteur.', voice: 'Symétrique', minor: true, j: ['wrist'] },
-      shrug: { msg: 'Ne hausse pas les épaules vers les oreilles.', voice: 'Épaules basses', j: ['shoulder'] },
-      tempo: { msg: 'Redescends en 3 secondes.', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Monte jusqu’à hauteur d’épaules.', j: ['elbow'] },
+      haut: { msg: 'Pas plus haut que les épaules.', minor: true, j: ['elbow'] },
+      asym: { msg: 'Monte les deux bras à la même hauteur.', minor: true, j: ['wrist'] },
+      shrug: { msg: 'Ne hausse pas les épaules vers les oreilles.', j: ['shoulder'] },
+      tempo: { msg: 'Redescends en 3 secondes.', minor: true, j: [] },
     },
   },
   curl: {
@@ -268,10 +267,10 @@ export const ANALYZERS = {
       return out;
     },
     faults: {
-      partiel: { msg: 'Monte complètement, jusqu’à la contraction.', voice: 'Plus haut', j: ['elbow'] },
-      coudes: { msg: 'Garde les coudes collés au corps.', voice: 'Coudes fixes', j: ['elbow'] },
-      elan: { msg: 'Ne balance pas le buste.', voice: 'Pas d’élan', j: ['shoulder', 'hip'] },
-      tempo: { msg: 'Redescends plus lentement (3 secondes).', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Monte complètement, jusqu’à la contraction.', j: ['elbow'] },
+      coudes: { msg: 'Garde les coudes collés au corps.', j: ['elbow'] },
+      elan: { msg: 'Ne balance pas le buste.', j: ['shoulder', 'hip'] },
+      tempo: { msg: 'Redescends plus lentement (3 secondes).', minor: true, j: [] },
     },
   },
   dips: {
@@ -285,9 +284,9 @@ export const ANALYZERS = {
       return out;
     },
     faults: {
-      partiel: { msg: 'Descends jusqu’à 90° aux coudes.', voice: 'Plus bas', j: ['elbow'] },
-      profond: { msg: 'Trop bas : arrête-toi à 90° pour protéger tes épaules.', voice: 'Pas si bas', j: ['shoulder'] },
-      tempo: { msg: 'Descente plus lente.', voice: 'Plus lent', minor: true, j: [] },
+      partiel: { msg: 'Descends jusqu’à 90° aux coudes.', j: ['elbow'] },
+      profond: { msg: 'Trop bas : arrête-toi à 90° pour protéger tes épaules.', j: ['shoulder'] },
+      tempo: { msg: 'Descente plus lente.', minor: true, j: [] },
     },
   },
   plank: {
@@ -302,15 +301,13 @@ export const ANALYZERS = {
       return { ok: false, faults: [sideOffset(hp, sh, ft, el) > 0 ? 'bassin' : 'fesses'] };
     },
     faults: {
-      position: { msg: 'Mets-toi en position de planche (de profil face caméra).', voice: 'En position', j: [] },
-      bassin: { msg: 'Ton bassin tombe : serre les fesses et rentre le nombril.', voice: 'Remonte le bassin', j: ['hip'] },
-      fesses: { msg: 'Fesses trop hautes : aligne-toi.', voice: 'Descends les fesses', j: ['hip'] },
+      position: { msg: 'Mets-toi en position de planche (de profil face caméra).', j: [] },
+      bassin: { msg: 'Ton bassin tombe : serre les fesses et rentre le nombril.', j: ['hip'] },
+      fesses: { msg: 'Fesses trop hautes : aligne-toi.', j: ['hip'] },
     },
   },
 };
 
-const MOTS = ['zéro', 'un', 'deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix', 'onze', 'douze', 'treize', 'quatorze', 'quinze', 'seize', 'dix-sept', 'dix-huit', 'dix-neuf', 'vingt'];
-const nombre = (n) => MOTS[n] || String(n);
 const TOL = { strict: -6, normal: 0, tolerant: 10 };
 const CONNECTIONS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32], [27, 31], [28, 32]];
 
@@ -348,7 +345,6 @@ export class CameraCoach {
     this.running = false;
     this.paused = false;
     this.tolerance = opts.tolerance || 'normal';
-    this.voice = opts.voice !== false;
     this.a = null;
     this.reset();
   }
@@ -380,9 +376,9 @@ export class CameraCoach {
   reset() {
     this.st = { phase: 'idle', rep: null, base: null };
     this.count = 0; this.partials = 0; this.reps = []; this.faultCount = {};
-    this.holdGood = 0; this.holdTotal = 0; this.lastT = null; this.lastCueAt = 0;
+    this.holdGood = 0; this.holdTotal = 0; this.lastT = null;
     this.goodStreak = 0; this.readyAt = 0; this.targetFired = false; this.announcedReady = false;
-    this.smooth = {}; this.missingSince = null; this.viewWarnAt = 0; this.lastVoiceWarn = 0;
+    this.smooth = {}; this.missingSince = null; this.viewWarnAt = 0;
     if (this.$n) { this.$n.textContent = '0'; this.$t.textContent = this.target ? `/ ${this.target * (this.side ? 2 : 1)}` : ''; this.$reps.innerHTML = ''; this.$score.textContent = ''; this.cue(''); }
   }
 
@@ -485,7 +481,6 @@ export class CameraCoach {
       if (t - this.missingSince > 0.6) {
         const txt = `Je ne vois pas bien tes ${missing.map((m) => NOMS[m]).join(', ')} : recule ou ajuste le Mac`;
         this.status(txt, 'warn');
-        if (this.voice && t - this.lastVoiceWarn > 9) { say('Recule un peu, je ne te vois pas en entier', { ifIdle: true }); this.lastVoiceWarn = t; }
       }
       this.draw(lm, []);
       return;
@@ -494,13 +489,11 @@ export class CameraCoach {
     // Orientation
     if (a.view === 'profil' && f.view === 'face' && this.ex.cam.a !== 'squat' && this.st.phase !== 'moving') {
       if (t - this.viewWarnAt > 1.2) this.status('Tourne-toi de PROFIL par rapport à la caméra', 'warn');
-      if (this.voice && t - this.lastVoiceWarn > 10) { say('Mets-toi de profil', { ifIdle: true }); this.lastVoiceWarn = t; }
       this.draw(lm, []);
       return;
     }
     if (a.view === 'face' && f.view === 'profil' && a.both) {
       this.status('Mets-toi FACE à la caméra', 'warn');
-      if (this.voice && t - this.lastVoiceWarn > 10) { say('Mets-toi face à la caméra', { ifIdle: true }); this.lastVoiceWarn = t; }
       this.draw(lm, []);
       return;
     }
@@ -522,7 +515,6 @@ export class CameraCoach {
       if (!this.announcedReady) {
         this.announcedReady = true;
         this.status('Je te vois ✔ Tu peux commencer', 'good');
-        if (this.voice) say('C’est bon, je te vois. Vas-y.', { ifIdle: true });
       }
       if (v < START) {
         st.phase = 'moving';
@@ -581,16 +573,13 @@ export class CameraCoach {
     const main = faults[0] ? a.faults[faults[0]] : null;
     if (!counted) {
       this.cue(`Non comptée — ${main.msg}`, 'bad');
-      if (this.voice) say(`Pas comptée. ${main.voice}`, { interrupt: true });
       this.goodStreak = 0;
     } else if (main) {
       this.cue(main.msg, main.minor ? 'warn' : 'bad');
-      if (this.voice) say(`${nombre(this.count)}. ${main.voice}`, { interrupt: true });
       this.goodStreak = 0;
     } else {
       this.goodStreak++;
       this.cue(this.goodStreak >= 3 ? 'Technique parfaite, continue comme ça 🔥' : 'Répétition propre ✔', 'good');
-      if (this.voice) say(this.goodStreak === 3 || this.goodStreak === 6 ? `${nombre(this.count)}. Parfait` : nombre(this.count), { interrupt: true, rate: 1.15 });
     }
     // Astuce si toutes les reps sont incomplètes de peu
     if (this.partials >= 3 && this.count === 0 && this.tolerance !== 'tolerant') {
@@ -612,7 +601,6 @@ export class CameraCoach {
       this.status(fz.msg, 'bad');
       this.cue(fz.msg, 'bad');
       for (const k of faults) this.faultCount[k] = (this.faultCount[k] || 0) + dt;
-      if (this.voice && t - this.lastCueAt > 4) { say(fz.voice, { ifIdle: true }); this.lastCueAt = t; }
     }
     this.$n.textContent = `${Math.floor(this.holdGood)} s`;
     if (this.holdTotal > 1) this.$score.textContent = `Bonne position ${Math.round((this.holdGood / this.holdTotal) * 100)} % du temps`;

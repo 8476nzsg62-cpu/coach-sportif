@@ -2,7 +2,6 @@ import { store, load, save, refreshIfChanged } from './store.js';
 import { renderOnboarding } from './onboarding.js';
 import { renderWorkout, leaveWorkout } from './workout.js';
 import { dashboard, programme, progres, nutrition, cameraPage, leaveCamera, reglages, importDialog, toast } from './views.js';
-import { setVoiceEnabled } from './coach.js';
 import { icon, GRADIENTS } from './icons.js';
 import { rankInfo, rankBadge } from './rank.js';
 import { CLOUD, WEB, NOSERVER } from './env.js';
@@ -136,7 +135,6 @@ if (WEB && 'serviceWorker' in navigator) {
 (async function init() {
   app.innerHTML = `<div class="loading">${CLOUD ? 'Connexion à ton compte Claude…' : 'Chargement de ton coach…'}</div>`;
   await load();
-  setVoiceEnabled(store.data.settings.voice !== false);
   window.addEventListener('hashchange', route);
   route();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncFromOtherDevice(); });

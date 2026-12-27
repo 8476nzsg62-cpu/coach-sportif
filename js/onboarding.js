@@ -2,6 +2,7 @@
 import { EQUIPEMENT, ZONES } from './exercises.js';
 import { computeBody, initialLevels, dateStr, JOURS, nextSessionDate } from './program.js';
 import { store, save } from './store.js';
+import { NOSERVER } from './env.js';
 import { updateRank, rankInfo, rankBadge } from './rank.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -100,7 +101,7 @@ function stepHTML(id, p, s) {
         <label class="field"><span>Heure de la séance</span><input type="time" name="time" value="${esc(s.time || '18:30')}"></label>
         <div class="field"><span>Durée</span>${radio('duration', [['20', '20 min'], ['30', '30 min'], ['45', '45 min']], String(s.duration || 30))}</div>
       </div>
-      <div class="field"><span>Ton coach doit être…</span>${radio('tone', [['bienveillant', '🤗 Bienveillant', 'Encourageant et doux'], ['motivant', '🔥 Motivant', 'Énergique, te pousse'], ['cash', '🪖 Cash', 'Direct, sans excuses']], s.tone || 'motivant')}</div>
+      ${NOSERVER ? '' : `<div class="field"><span>Ton coach doit être…</span>${radio('tone', [['bienveillant', '🤗 Bienveillant', 'Encourageant et doux'], ['motivant', '🔥 Motivant', 'Énergique, te pousse'], ['cash', '🪖 Cash', 'Direct, sans excuses']], s.tone || 'motivant')}</div>`}
       <div class="field"><span>Rappels</span>
         ${checks('rappels', [
           ['before', `Notification ${s.remindBefore || 15} min avant`],
@@ -236,7 +237,7 @@ function showResult(root, onDone) {
           <li><b>Cycle de 12 semaines</b> : Fondations → Construction → semaine allégée + tests → Intensification → Bilan.</li>
           <li><b>Progression automatique</b> : dès que tu atteins le haut de la fourchette de répétitions, le coach te fait passer au niveau suivant (ou ajoute une bouteille dans ton sac).</li>
           <li><b>Pauses eau</b> intégrées après l’échauffement et entre chaque bloc.</li>
-          <li><b>Coach caméra</b> : active-le pendant une série, il compte tes répétitions et te corrige à voix haute.</li>
+          <li><b>Coach caméra</b> : active-le pendant une série, il compte tes répétitions et affiche les corrections à l’écran.</li>
         </ul>
         <div class="row end"><button class="btn primary" data-act="go">Voir mon tableau de bord →</button></div>
       </div>
