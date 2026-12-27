@@ -7,7 +7,7 @@ import {
   ctxFrom, ladder, currentExercise, available, dateStr, parseDate, mondayOf, addDays, isoDay, JOURS, JOURS_COURT, buildSession,
 } from './program.js';
 import { CameraCoach, ANALYZERS } from './pose.js';
-import { armSound, beepEnd } from './coach.js';
+import { armSound, beepEnd, beepRest } from './coach.js';
 import { icon, ring } from './icons.js';
 import { rankCard, rankBadge, rankInfo, updateRank, rankById, RANKS, coefOf } from './rank.js';
 import { heroInfo, questsFor, claimQuests, camRep, camHold, BOSSES, bossUnlocked, damage, holdDamage, bossWin, rpg } from './rpg.js';
@@ -933,8 +933,8 @@ export async function reglages(root, { editProfile }) {
           ${CAN_CAM ? `<label class="field"><span>Précision caméra</span><select name="camQuality"><option value="full" ${s.camQuality === 'full' ? 'selected' : ''}>Haute (recommandé)</option><option value="lite" ${s.camQuality === 'lite' ? 'selected' : ''}>Rapide (Mac ancien)</option></select></label>
           <label class="field"><span>Exigence caméra</span><select name="tolerance">${[['strict', 'Stricte'], ['normal', 'Normale'], ['tolerant', 'Tolérante']].map(([v, l]) => `<option ${s.tolerance === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>` : ''}
         </div>
-        <p class="hint">Pendant la séance, aucune voix : juste un signal à la fin de chaque exercice, et ta musique continue. Sur iPhone, enlève le mode silencieux pour l’entendre.</p>
-        <div class="row end"><button type="button" class="btn" data-act="stest">🔔 Tester le signal</button><button class="btn primary">Enregistrer</button></div>
+        <p class="hint">Pendant la séance, aucune voix : juste un signal à la fin de chaque exercice (deux notes) et un autre à la fin du repos (trois notes), et ta musique continue. Sur iPhone, enlève le mode silencieux pour l’entendre.</p>
+        <div class="row end"><button type="button" class="btn" data-act="stest">🔔 Tester les signaux</button><button class="btn primary">Enregistrer</button></div>
       </form>
       <div class="card">
         <h3>Ajuster mes niveaux</h3>
@@ -979,7 +979,7 @@ export async function reglages(root, { editProfile }) {
     Object.assign(s, { tone: fd.get('tone') || s.tone, camQuality: fd.get('camQuality'), tolerance: fd.get('tolerance') });
     save(true); msg('Coach mis à jour ✓');
   };
-  root.querySelector('[data-act="stest"]').onclick = beepEnd;
+  root.querySelector('[data-act="stest"]').onclick = () => { beepEnd(); setTimeout(beepRest, 1500); };
   if (!NOSERVER) root.querySelector('[data-act="ntest"]').onclick = () => api('/api/notify', { kind: 'test' }).then(() => msg('Notification envoyée')).catch(() => msg('Serveur injoignable'));
   if (onMac && !NOSERVER) root.querySelector('[data-act="dtest"]').onclick = () => api('/api/notify', { kind: 'dialog' }).then(() => msg('Fenêtre envoyée')).catch(() => msg('Serveur injoignable'));
   root.querySelectorAll('[data-lvl]').forEach((sel) => sel.onchange = () => { d.program.levels[sel.dataset.lvl] = +sel.value; save(); msg('Niveau mis à jour ✓'); });

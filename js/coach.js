@@ -1,4 +1,4 @@
-// Signal de fin d'exercice (aucune voix : la musique du téléphone continue), et écran allumé.
+// Signaux de fin d'exercice et de fin de repos (aucune voix : la musique du téléphone continue), et écran allumé.
 
 let actx = null;
 /** Prépare le son. À appeler pendant un toucher : l'iPhone l'exige avant tout son lancé par un chrono. */
@@ -24,15 +24,19 @@ function tone(freq, at, dur, vol) {
   o.connect(g); g.connect(actx.destination);
   o.start(t); o.stop(t + dur + 0.02);
 }
-/** Le seul son de l'appli : fin d'un exercice. */
-export async function beepEnd() {
+async function signal(notes) {
   try {
     armSound();
     if (actx.state !== 'running') await Promise.race([actx.resume(), new Promise((r) => setTimeout(r, 500))]);
     if (actx.state !== 'running') return; // pas de signal en retard
-    tone(990, 0, 0.18, 0.5); tone(1320, 0.17, 0.4, 0.5);
+    notes.forEach((n) => tone(...n));
   } catch (e) { /* audio indisponible */ }
 }
+// Les deux seuls sons de l'appli, faciles à distinguer sans regarder l'écran :
+/** Fin d'un exercice : deux notes qui montent. */
+export const beepEnd = () => signal([[990, 0, 0.18, 0.5], [1320, 0.17, 0.4, 0.5]]);
+/** Fin du repos : trois notes courtes identiques. */
+export const beepRest = () => signal([[780, 0, 0.13, 0.5], [780, 0.2, 0.13, 0.5], [780, 0.4, 0.22, 0.5]]);
 
 // Empêche l'écran de s'éteindre pendant la séance
 let wakeLock = null;

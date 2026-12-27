@@ -3,7 +3,7 @@
 import { store, save } from './store.js';
 import { byId, PATTERNS, ZONES, EQUIPEMENT } from './exercises.js';
 import { buildSession, applyProgression, dateStr, nextSessionKey, TEMPLATES } from './program.js';
-import { beepEnd, keepSoundReady, keepAwake } from './coach.js';
+import { beepEnd, beepRest, keepSoundReady, keepAwake } from './coach.js';
 import { CameraCoach } from './pose.js';
 import { secureCamBox, camTip, ask } from './views.js';
 import { CAN_CAM } from './env.js';
@@ -471,7 +471,7 @@ function stepRest(step) {
     if (l === last) return;
     last = l;
     const t = W.root.querySelector('#t'); if (t) t.textContent = Math.max(0, l);
-    if (l <= 0) { W.diffPending = null; next(); }
+    if (l <= 0) { beepRest(); W.diffPending = null; next(); }
   }, 200));
 }
 
@@ -497,7 +497,7 @@ function stepFinisher(step) {
   };
   const go = () => {
     k++;
-    if (seq[k - 1]?.work) beepEnd();
+    if (k > 0) (seq[k - 1].work ? beepEnd : beepRest)();
     if (k >= seq.length) return next();
     const cur = seq[k];
     end = Date.now() + (cur.work ? step.work : step.rest) * 1000;
