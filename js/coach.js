@@ -40,7 +40,10 @@ export const beepRest = () => signal([[780, 0, 0.13, 0.5], [780, 0.2, 0.13, 0.5]
 
 // Empêche l'écran de s'éteindre pendant la séance
 let wakeLock = null;
+let eveil = false;
+document.addEventListener('visibilitychange', () => { if (!document.hidden && eveil) keepAwake(true); });
 export async function keepAwake(on) {
+  eveil = on;
   try {
     if (on && 'wakeLock' in navigator && !wakeLock) {
       wakeLock = await navigator.wakeLock.request('screen');

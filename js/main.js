@@ -1,7 +1,7 @@
 import { store, load, save, refreshIfChanged, hasCode } from './store.js';
 import { renderOnboarding } from './onboarding.js';
 import { renderWorkout, leaveWorkout } from './workout.js';
-import { dashboard, programme, progres, nutrition, cameraPage, leaveCamera, reglages, importDialog, lockScreen, toast } from './views.js';
+import { dashboard, programme, progres, nutrition, cameraPage, leaveCamera, reglages, importDialog, lockScreen, toast, ask } from './views.js';
 import { roomPage, leaveRoom } from './room.js';
 import { icon, GRADIENTS } from './icons.js';
 import { rankInfo, rankBadge } from './rank.js';
@@ -136,12 +136,21 @@ if (WEB && 'serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) location.hash = `#${e.data.go}`; });
 }
 
+// Séance interrompue (appli fermée, téléphone éteint…) : on propose de la reprendre dès l'ouverture
+function proposerReprise() {
+  const a = store.data.meta?.active; if (!a?.session || !store.data.profile || current === 'seance') return;
+  const faites = (a.log?.exercises || []).reduce((n, e) => n + e.sets.length, 0), h = a.vu ? (Date.now() - a.vu) / 36e5 : 0;
+  const quand = h < 1 ? '' : h < 20 ? ` commencée il y a ${Math.round(h)} h` : ` commencée le ${new Date(a.log.start).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}`;
+  ask(`Ta ${a.session.titre}${quand} n’est pas finie${faites ? ` (${faites} série${faites > 1 ? 's' : ''} faite${faites > 1 ? 's' : ''})` : ''}. On reprend où tu en étais ?`, { ok: 'Reprendre', cancel: 'Plus tard' }).then((y) => { if (y) location.hash = '#seance'; });
+}
+
 (async function init() {
   app.innerHTML = `<div class="loading">${CLOUD ? 'Connexion à ton compte Claude…' : 'Chargement de ton coach…'}</div>`;
   await load();
   if (store.locked) await lockScreen(app);
   window.addEventListener('hashchange', route);
   route();
+  proposerReprise();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncFromOtherDevice(); });
   // Avec un code : après 5 min en arrière-plan, l'appli se reverrouille (sauf en pleine séance)
   let hiddenAt = 0;

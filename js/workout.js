@@ -41,15 +41,24 @@ function getCam() {
 
 function persist() {
   if (!W) return;
-  store.data.meta.active = { session: W.session, idx: W.idx, log: W.log, diffPending: W.diffPending };
+  store.data.meta.active = { session: W.session, idx: W.idx, log: W.log, diffPending: W.diffPending, places: W.places, sans: W.sans, cours: W.cours, vu: Date.now() };
   save();
 }
+/** Où tu en es DANS l'étape (répétitions déjà faites, mouvement d'échauffement…), pour reprendre pile au même endroit. */
+function noter(cours) { if (!W) return; W.cours = { idx: W.idx, ...cours }; persist(); }
+const enCours = () => (W?.cours?.idx === W?.idx ? W.cours : null);
+const duree = () => (Date.now() - new Date(W.log.start) - (W.log.pauseMs || 0)) / 1000;
+// l'appli peut être fermée à tout moment : on enregistre en partant
+const sauver = () => { if (W && /^#\/?seance/.test(location.hash) && W.session.steps[W.idx]) persist(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) sauver(); });
+window.addEventListener('pagehide', sauver);
 
 // ───────────── Check-in ─────────────
 export function renderWorkout(root, goto) {
   const act = store.data.meta?.active;
   if (!W && act?.session) {
-    W = { session: act.session, idx: act.idx, log: act.log, diffPending: act.diffPending, goto };
+    W = { session: act.session, idx: act.idx, log: act.log, diffPending: act.diffPending, places: act.places, sans: act.sans, cours: act.cours, goto };
+    if (act.vu) W.log.pauseMs = (W.log.pauseMs || 0) + Math.max(0, Date.now() - act.vu); // le temps hors de l'appli ne compte pas
   }
   if (W) { W.root = root; W.goto = goto; startElapsed(); keepAwake(true); keepSoundReady(true); return drawStep(); }
   renderCheckin(root, goto);
@@ -124,14 +133,16 @@ function start(root, goto, session, opts) {
   keepAwake(true);
   keepSoundReady(true);
   startElapsed();
+  persist();
   drawStep();
 }
 
 function startElapsed() {
-  clearInterval(elapsedTimer);
+  clearInterval(elapsedTimer); let tic = 0;
   elapsedTimer = setInterval(() => {
     const el = W?.root?.querySelector('.wk-time span');
-    if (el && W?.log?.start) el.textContent = mmss((Date.now() - new Date(W.log.start)) / 1000);
+    if (el && W?.log?.start) el.textContent = mmss(duree());
+    if (W && ++tic % 20 === 0) sauver();
   }, 1000);
 }
 
@@ -179,7 +190,7 @@ function drawStep() {
   if (!step) return renderSummary();
   if (cam && step.type !== 'set' && step.type !== 'rest' && step.type !== 'water') cam.paused = true;
   ({ warmup: stepMoves, cooldown: stepMoves, water: stepWater, set: stepSet, rest: stepRest, finisher: stepFinisher })[step.type](step);
-  W.root.querySelector('.wk-time span').textContent = mmss((Date.now() - new Date(W.log.start)) / 1000);
+  W.root.querySelector('.wk-time span').textContent = mmss(duree());
 }
 
 // Choix de difficulté de la série précédente (affiché pendant repos/eau)
@@ -208,7 +219,7 @@ function bindDiff() {
 // ───────────── Échauffement / retour au calme ─────────────
 function stepMoves(step) {
   const isWarm = step.type === 'warmup';
-  let mi = 0, paused = false, left = step.moves[0].secs, end = Date.now() + left * 1000;
+  let mi = Math.min(enCours()?.mi || 0, step.moves.length - 1), paused = false, left = step.moves[mi].secs, end = Date.now() + left * 1000;
   const draw = () => {
     const m = step.moves[mi];
     W.root.innerHTML = frame(`
@@ -231,7 +242,7 @@ function stepMoves(step) {
     mi++;
     if (mi >= step.moves.length) return next();
     left = step.moves[mi].secs; end = Date.now() + left * 1000;
-    draw();
+    noter({ mi }); draw();
   };
   draw();
   timers.push(setInterval(() => {
@@ -296,22 +307,23 @@ function attachCam(paused) {
   const c = getCam();
   c.attach(slot);
   c.paused = !!paused;
-  if (!c.running) c.start();
+  c.start();
 }
 
 function stepSet(step) {
   const ex = byId[step.exId];
   const ei = W.log.exercises.findIndex((e) => e.slot === step.slot);
   const entry = W.log.exercises[ei];
-  const camOn = !!store.data.settings.camOn;
+  const camOn = !!store.data.settings.camOn && !W.sans?.[ex.id];
+  const deja = enCours();
   const hasCam = !!ex.cam && CAN_CAM;
   const isHold = ex.type === 'hold';
   const unit = isHold ? 'secondes' : 'répétitions';
   const perf = lastPerf(ex.id);
   const firstSet = step.set === 1;
   const rir = W.session.phase.rir;
-  let reps = step.target;
-  let holdState = { running: false, side: 0, elapsed: 0, results: [] };
+  let reps = deja?.reps ?? step.target;
+  let holdState = { running: false, side: deja?.results?.length ? 1 : 0, elapsed: 0, results: [...(deja?.results || [])] };
 
   W.root.innerHTML = frame(`
     <div class="eyebrow"><span class="slot">${step.slot}</span> Série ${step.set} / ${step.sets} · ${PATTERNS[ex.pattern]}</div>
@@ -330,7 +342,7 @@ function stepSet(step) {
     ${isHold ? `
       <div class="hold">
         <div class="big-timer" id="ht">${step.target}</div>
-        <div class="muted" id="hs">${ex.side ? 'Côté gauche d’abord' : ''}</div>
+        <div class="muted" id="hs">${ex.side ? (holdState.side ? 'Il te reste le côté droit' : 'Côté gauche d’abord') : ''}</div>
         <div class="row"><button class="btn primary big" id="hbtn" data-act="hstart" data-primary>▶︎ Démarrer le chrono</button></div>
       </div>` : `
       <div class="logger">
@@ -341,25 +353,26 @@ function stepSet(step) {
       </div>
       <div class="row"><button class="btn primary big" data-act="done" data-primary>Série terminée ✓ <kbd>espace</kbd></button></div>`}
     <div class="row">
-      ${hasCam ? `<button class="btn" data-act="place">📍 Où me placer</button><button class="btn ${camOn ? 'on' : ''}" data-act="cam">📷 Coach caméra : ${camOn ? 'ON' : 'OFF'}</button>` : '<span class="muted small">📷 Pas d’analyse caméra pour cet exercice</span>'}
+      ${hasCam ? `<button class="btn" data-act="place">📍 Où me placer</button>${camOn ? '<button class="btn" data-act="relance">🔄 Relancer la caméra</button>' : ''}<button class="btn ${camOn ? 'on' : ''}" data-act="cam">📷 Coach caméra : ${camOn ? 'ON' : 'OFF'}</button>` : '<span class="muted small">📷 Pas d’analyse caméra pour cet exercice</span>'}
       <button class="btn ghost sm" data-act="skipset">Passer la série</button>
     </div>
     </div>`, { withCam: hasCam && camOn });
   bindCommon();
 
   // Caméra
+  if (cam && !(hasCam && camOn)) cam.paused = true;
   if (hasCam && camOn) {
     attachCam(false);
     W.root.querySelector('.wk-cam-tip').textContent = '📍 Pour revoir où te mettre : bouton « Où me placer ».';
     cam.setExercise(ex.id, {
-      target: step.target, side: !!ex.side,
+      target: step.target, side: !!ex.side, deja: isHold ? 0 : deja?.vus || 0,
       onRep: ({ count, q }) => {
         const g = camRep(store.data, { q: q || 'ok', exId: ex.id });
         const tip = W?.root.querySelector('.wk-cam-tip');
         if (tip && g.gained) { const sp = document.createElement('span'); sp.className = `xp-pop ${g.crit ? 'crit' : ''}`; sp.textContent = g.crit ? `Critique ! +${g.gained} XP` : `+${g.gained} XP`; tip.appendChild(sp); setTimeout(() => sp.remove(), 1200); }
         const v = ex.side ? Math.floor(count / 2) : count;
         const inp = W.root.querySelector('#reps'); if (inp) inp.value = v;
-        reps = v;
+        reps = v; noter({ reps: v, vus: count });
       },
       onTarget: (sm) => {
         if (isHold) { if (holdState.running) stopHold(true); return; }
@@ -373,19 +386,21 @@ function stepSet(step) {
     const root = W.root, r = await placement(ex.id);
     if (!W || W.session.steps[W.idx] !== step || !root.isConnected) return;
     (W.places = W.places || {})[ex.id] = true;
-    if (r === 'sans') { W.sansCam = true; if (store.data.settings.camOn) { store.data.settings.camOn = false; save(); cam?.stop(); clearTimers(); stepSet(step); } return; }
-    if (r !== 'ok') return;
-    W.sansCam = false; W.verif = true;
-    if (!store.data.settings.camOn) { store.data.settings.camOn = true; save(); }
-    if (!camOn) { clearTimers(); stepSet(step); } else verif();
+    const allumee = camOn;
+    W.sans = W.sans || {};
+    if (r === 'sans') { W.sans[ex.id] = true; persist(); if (allumee) { cam?.stop(); clearTimers(); stepSet(step); } return; } // seulement pour cet exercice
+    if (r !== 'ok') return persist();
+    delete W.sans[ex.id]; W.verif = true; store.data.settings.camOn = true; persist();
+    if (!allumee) { clearTimers(); stepSet(step); } else verif();
   };
   const verif = () => { if (W.verif && hasCam && camOn && cam) { W.verif = false; cam.paused = false; cam.verifier(); } };
   verif();
   W.root.querySelector('[data-act="place"]')?.addEventListener('click', montrer);
-  if (hasCam && !W.sansCam && !W.places?.[ex.id] && step.set === 1 && !entry?.sets.length) { if (camOn && cam) cam.paused = true; montrer().then(() => { if (cam && W?.session.steps[W.idx] === step) cam.paused = false; }); }
+  W.root.querySelector('[data-act="relance"]')?.addEventListener('click', () => { cam.paused = false; cam.relancer(true); });
+  if (hasCam && !W.places?.[ex.id] && step.set === 1 && !entry?.sets.length) { if (camOn && cam) cam.paused = true; montrer().then(() => { if (cam && W?.session.steps[W.idx] === step) cam.paused = false; }); }
   W.root.querySelector('[data-act="cam"]')?.addEventListener('click', () => {
-    store.data.settings.camOn = !camOn; W.sansCam = camOn; save();
-    if (!store.data.settings.camOn && cam) cam.stop();
+    store.data.settings.camOn = !camOn; if (W.sans) delete W.sans[ex.id]; persist();
+    if (camOn && cam) cam.stop();
     clearTimers();
     stepSet(step);
   });
@@ -393,7 +408,7 @@ function stepSet(step) {
 
   if (!isHold) {
     const inp = W.root.querySelector('#reps');
-    inp.oninput = () => { reps = +inp.value || 0; };
+    inp.oninput = () => { reps = +inp.value || 0; noter({ reps, vus: deja?.vus }); };
     W.root.querySelector('[data-act="minus"]').onclick = () => { reps = Math.max(0, reps - 1); inp.value = reps; };
     W.root.querySelector('[data-act="plus"]').onclick = () => { reps++; inp.value = reps; };
     W.root.querySelector('[data-act="done"]').onclick = () => complete({ reps: +inp.value || 0 });
@@ -433,6 +448,7 @@ function stepSet(step) {
       const secs = reached ? step.target : Math.round(holdState.elapsed);
       holdState.results.push(secs);
       if (ex.side && holdState.side === 0) {
+        noter({ results: holdState.results });
         beepEnd();
         holdState.side = 1; holdState.running = false;
         if (hs()) hs().textContent = 'Côté droit dans 5 secondes';
@@ -495,7 +511,7 @@ function stepRest(step) {
 function stepFinisher(step) {
   const seq = [];
   for (let r = 0; r < step.rounds; r++) step.moves.forEach((m, i) => { seq.push({ m, work: true, r }); if (!(r === step.rounds - 1 && i === step.moves.length - 1)) seq.push({ m: step.moves[(i + 1) % step.moves.length], work: false, r }); });
-  let k = -1, end = 0, started = false;
+  const la = enCours(); let k = la?.k != null ? la.k - 1 : -1, end = 0, started = false;
   const draw = () => {
     const cur = seq[k];
     W.root.innerHTML = frame(`
@@ -513,8 +529,9 @@ function stepFinisher(step) {
   };
   const go = () => {
     k++;
-    if (k > 0) (seq[k - 1].work ? beepEnd : beepRest)();
+    if (k > 0 && k !== la?.k) (seq[k - 1].work ? beepEnd : beepRest)();
     if (k >= seq.length) return next();
+    noter({ k });
     const cur = seq[k];
     end = Date.now() + (cur.work ? step.work : step.rest) * 1000;
     draw();
@@ -544,6 +561,7 @@ async function quit() {
   if (!(await ask(`Arrêter la séance ? Les ${doneSets} séries faites (sur ${planned}) seront enregistrées.`, { ok: 'Arrêter' }))) return;
   if (!W) return;
   W.log.complete = doneSets >= planned * 0.6;
+  W.reprise = W.idx;
   W.idx = W.session.steps.length;
   drawStep();
 }
@@ -551,10 +569,11 @@ async function quit() {
 function renderSummary() {
   clearTimers();
   if (cam) cam.stop();
+  store.data.meta.active = { ...store.data.meta.active, vu: Date.now() };
   const log = W.log;
   log.end = log.end || new Date().toISOString();
   if (log.complete === undefined) log.complete = true;
-  log.durationMin = Math.round((new Date(log.end) - new Date(log.start)) / 60000);
+  log.durationMin = Math.round((new Date(log.end) - new Date(log.start) - (log.pauseMs || 0)) / 60000);
   const sets = log.exercises.reduce((a, e) => a + e.sets.length, 0);
   const reps = log.exercises.reduce((a, e) => a + e.sets.reduce((b, s) => b + (byId[e.id].type === 'hold' ? 0 : (s.reps || 0) * (byId[e.id].side ? 2 : 1)), 0), 0);
   const camT = log.exercises.reduce((a, e) => a + e.cam.total, 0), camG = log.exercises.reduce((a, e) => a + e.cam.good, 0);
@@ -582,11 +601,12 @@ function renderSummary() {
         <div class="choices">${ZONES.map((z) => `<button class="choice sm" data-pain="${z.id}"><b>${z.nom}</b></button>`).join('')}</div>
         <p class="hint">Si oui, le coach fait redescendre d’un niveau les exercices qui sollicitent cette zone.</p>
         <label class="field"><span>Note (facultatif)</span><input id="notes" placeholder="Ex. dur aujourd’hui, mal dormi…"></label>
-        <div class="row end"><button class="btn primary big" data-act="save" data-primary>Enregistrer la séance</button></div>
+ <div class="row end">${W.reprise != null ? '<button class="btn" data-act="back">Reprendre la séance</button>' : ''}<button class="btn primary big" data-act="save" data-primary>Enregistrer la séance</button></div>
       </div>
     </div>`;
   W.root.querySelectorAll('[data-feel]').forEach((b) => b.onclick = () => { feeling = +b.dataset.feel; W.root.querySelectorAll('[data-feel]').forEach((x) => x.classList.toggle('on', x === b)); });
   W.root.querySelectorAll('[data-pain]').forEach((b) => b.onclick = () => { const z = b.dataset.pain; pains = pains.includes(z) ? pains.filter((x) => x !== z) : [...pains, z]; b.classList.toggle('on'); });
+  W.root.querySelector('[data-act="back"]')?.addEventListener('click', () => { W.log.pauseMs = (W.log.pauseMs || 0) + Date.now() - new Date(log.end); delete log.end; delete log.complete; W.idx = W.reprise; W.reprise = null; keepAwake(true); persist(); drawStep(); });
   W.root.querySelector('[data-act="save"]').onclick = () => {
     log.feeling = feeling; log.douleurs = pains; log.notes = W.root.querySelector('#notes').value;
     const hurt = new Set(pains.flatMap((z) => ZONE_PATTERNS[z] || []));

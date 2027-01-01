@@ -14,7 +14,7 @@ export function defaults() {
       days: [1, 3, 5], time: '18:30', duration: 30,
       remindBefore: 15, insistent: true, nudge: true,
       hydration: { enabled: false, start: '09:00', end: '21:00', every: 120 },
-      tone: 'motivant', camQuality: 'full', tolerance: 'normal', camOn: false,
+      tone: 'motivant', camQuality: 'lite', tolerance: 'normal', camOn: false,
     },
     program: { startDate: null, levels: {}, strikes: {} },
     logs: [], measurements: [], tests: [], water: {}, history: [], meta: {},
@@ -29,6 +29,7 @@ function merge(base, d) {
   out.settings.hydration = { ...base.settings.hydration, ...(d.settings?.hydration || {}) };
   out.program = { ...base.program, ...(d.program || {}) };
   out.meta = { ...(d.meta || {}) };
+  if (!out.meta.camEco) { out.settings.camQuality = 'lite'; out.meta.camEco = 1; } // le modèle léger compte aussi bien et use moins la batterie
   out.logs = [...(d.logs || [])];
   return out;
 }

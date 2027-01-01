@@ -9,23 +9,40 @@ const MODELS = {
   full: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
 };
 
-const lmCache = {};
-export function loadLandmarker(quality = 'full') {
-  if (!lmCache[quality]) {
-    lmCache[quality] = (async () => {
-      const { PoseLandmarker, FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
-      const fileset = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
-      const make = (delegate) => PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: MODELS[quality] || MODELS.full, delegate },
+let charge = null; // { cle, p (promesse), lm, perdu } : un seul modèle en mémoire à la fois
+let surCPU = false;
+export function loadLandmarker(quality = 'lite') {
+  const cle = `${MODELS[quality] ? quality : 'lite'}${surCPU ? '-cpu' : ''}`;
+  if (charge?.cle === cle && !contextePerdu(charge)) return charge.p;
+  fermerModele();
+  const c = (charge = { cle, perdu: false });
+  c.p = (async () => {
+    const { PoseLandmarker, FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
+    const fileset = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+    const make = (delegate) => {
+      const canvas = (c.canvas = document.createElement('canvas'));
+      // l'iPhone peut reprendre la mémoire graphique en pleine séance : on le note pour recharger le modèle
+      canvas.addEventListener('webglcontextlost', () => { c.perdu = true; });
+      return PoseLandmarker.createFromOptions(fileset, {
+        canvas, baseOptions: { modelAssetPath: MODELS[quality] || MODELS.lite, delegate },
         runningMode: 'VIDEO', numPoses: 1,
         minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
       });
-      try { return await make('GPU'); } catch (e) { console.warn('GPU indisponible, passage CPU', e); return await make('CPU'); }
-    })();
-    lmCache[quality].catch(() => { delete lmCache[quality]; });
-  }
-  return lmCache[quality];
+    };
+    let lm;
+    if (surCPU) lm = await make('CPU');
+    else try { lm = await make('GPU'); } catch (e) { console.warn('GPU indisponible, passage CPU', e); lm = await make('CPU'); }
+    if (charge !== c) { try { lm.close(); } catch (e) { /* déjà fermé */ } throw new Error('remplacé'); }
+    return (c.lm = lm);
+  })();
+  c.p.catch(() => { if (charge === c) charge = null; });
+  return c.p;
 }
+// Après une perte de mémoire graphique, appeler le modèle (même pour le fermer) bloque la page : on l'abandonne simplement.
+function contextePerdu(c) { if (!c.perdu && c.lm && /-cpu$/.test(c.cle) === false) { const g = c.canvas.getContext('webgl2'); if (g?.isContextLost()) c.perdu = true; } return c.perdu; }
+function fermerModele() { const c = charge; charge = null; if (c?.lm && !contextePerdu(c)) try { c.lm.close(); } catch (e) { /* déjà fermé */ } }
+const modelePerdu = () => !charge || contextePerdu(charge);
+const delai = (p, ms, nom) => new Promise((ok, ko) => { const t = setTimeout(() => ko(new Error(nom)), ms); p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); ko(e); }); });
 
 // ───────────── Géométrie ─────────────
 const J = {
@@ -390,22 +407,37 @@ export class CameraCoach {
     this.$place = this.el.querySelector('.cam-place');
     this.$place.onclick = () => this.finPlacement();
     this.running = false;
+    this.voulue = false;   // la caméra doit tourner : si elle s'arrête toute seule, on la relance
+    this.demarrage = null; this.gen = 0; this.essais = 0; this.echecs = 0; this.vuA = 0;
+    this.$overlay.addEventListener('click', () => { if (this.$overlay.dataset.relance) this.relancer(true); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.voulue) { this.vuA = performance.now(); this.essais = 0; this.reveiller(); } });
     this.paused = false;
     this.tolerance = opts.tolerance || 'normal';
     this.a = null;
     this.reset();
   }
 
-  attach(container) { container.appendChild(this.el); if (this.running) this.video.play().catch(() => {}); }
+  attach(container) { container.appendChild(this.el); this.vuA = performance.now(); if (this.running) this.reveiller(); }
+
+  /** En pause (repos, pause eau, animation) : plus d'image ni de calcul, la batterie souffle. */
+  get paused() { return this._pause; }
+  set paused(v) {
+    v = !!v; if (v === this._pause) return; this._pause = v;
+    this.stream?.getVideoTracks().forEach((t) => { t.enabled = !v; });
+    if (v) { this.video.pause(); this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); if (this.running) this.status('En pause'); this.lastT = null; }
+    else { this.vuA = performance.now(); this.reveiller(); }
+  }
+  reveiller() { if (this.running && !this._pause) { if (this.video.paused) this.video.play().catch(() => {}); if (this.$status.textContent === 'En pause') this.status('Place-toi dans le champ de la caméra', 'warn'); } }
+
 
   /** Configure l'exercice analysé. */
-  setExercise(exId, { target = 0, side = false, onRep, onTarget, onHold } = {}) {
+  setExercise(exId, { target = 0, side = false, deja = 0, onRep, onTarget, onHold } = {}) {
     const ex = byId[exId];
     this.ex = ex;
     this.target = target;
     this.side = side;
     this.onRep = onRep; this.onTarget = onTarget; this.onHold = onHold;
-    if (!ex?.cam) { this.a = null; this.overlay('Pas d’analyse caméra pour cet exercice — suis les consignes écrites.'); return false; }
+    if (!ex?.cam) { this.a = null; this.reset(); this.overlay('Pas d’analyse caméra pour cet exercice — suis les consignes écrites.'); return false; }
     const base = ANALYZERS[ex.cam.a];
     this.P = { ...(ex.cam.p || {}) };
     this.a = Object.assign(Object.create(base), { needs: [...base.needs], faults: { ...COMMUNES, ...base.faults } });
@@ -419,8 +451,9 @@ export class CameraCoach {
       const marge = this.tolerance === 'strict' ? MARGE.strict : Math.max(base.near || 0, MARGE[this.tolerance] || 12);
       this.lim = { d, REST, START: this.a.start * d, WORK, NEAR: WORK + Math.min(marge, 0.3 * (REST - WORK)) };
     }
-    this.overlay('');
+    if (!this.$overlay.dataset.relance) this.overlay('');
     this.reset();
+    if (deja) { this.count = deja; this.$n.textContent = String(deja); } // série reprise en cours de route
     return true;
   }
 
@@ -445,80 +478,151 @@ export class CameraCoach {
     return { count: this.count, partials: this.partials, good, ok, total, score: total ? (good + ok * 0.5) / total : null, top, holdGood: Math.round(this.holdGood) };
   }
 
-  overlay(txt) { this.$overlay.textContent = txt; this.$overlay.style.display = txt ? 'flex' : 'none'; }
+  overlay(txt, relance = false) { this.$overlay.textContent = txt; this.$overlay.dataset.relance = relance ? '1' : ''; this.$overlay.style.display = txt ? 'flex' : 'none'; }
   status(txt, lvl = '') { this.$status.textContent = txt; this.$status.dataset.lvl = lvl; }
   cue(txt, lvl = '') { this.$cue.textContent = txt; this.$cue.dataset.lvl = lvl; this.$cue.style.opacity = txt ? 1 : 0; }
 
-  async start() {
-    if (this.running) return;
+  /** Démarre la caméra. Plusieurs appels en même temps partagent le même démarrage. */
+  start() {
+    this.voulue = true; this.veiller();
+    if (this.running) { this.reveiller(); return Promise.resolve(true); }
+    if (!this.demarrage) { const d = this.demarrer().finally(() => { if (this.demarrage === d) this.demarrage = null; }); this.demarrage = d; }
+    return this.demarrage;
+  }
+
+  async demarrer() {
+    const gen = ++this.gen, annule = () => gen !== this.gen || !this.voulue;
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       const msg = 'Sur téléphone, la caméra a besoin de la connexion sécurisée : touche « Activer la caméra du téléphone » ci-dessous.';
+      this.voulue = false;
       this.status('Caméra indisponible ici', 'bad');
       this.overlay(msg);
       window.dispatchEvent(new CustomEvent('coach:needsecure'));
       return false;
     }
-    this.status('Chargement du modèle de détection…');
+    this.status('Démarrage de la caméra…');
+    const flux = navigator.mediaDevices.getUserMedia({
+      // 640 × 480 suffit au modèle (il réduit l'image à 256 pixels) et demande bien moins à la batterie
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 }, facingMode: 'user' }, audio: false,
+    });
     try {
-      const [lm, stream] = await Promise.all([
-        loadLandmarker(this.leger ? 'lite' : this.opts.quality || 'full'),
-        navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false }),
-      ]);
+      const [lm, stream] = await Promise.all([delai(loadLandmarker(this.leger ? 'lite' : this.opts.quality), 60000, 'modele'), delai(flux, 30000, 'camera')]);
+      if (annule()) { stream.getTracks().forEach((t) => t.stop()); return false; }
       this.lm = lm; this.stream = stream;
+      stream.getVideoTracks().forEach((t) => { t.enabled = !this._pause; });
       this.video.srcObject = stream;
-      await this.video.play();
-      this.running = true;
-      this.status('Place-toi dans le champ de la caméra', 'warn');
+      if (!this._pause) await delai(this.video.play(), 6000, 'lecture').catch((e) => console.warn('lecture', e)); // la surveillance réessaiera
+      if (annule()) return false;
+      this.running = true; this.echecs = 0; this.ms = []; this.vuA = performance.now();
+      this.overlay(this.a || !this.ex ? '' : 'Pas d’analyse caméra pour cet exercice — suis les consignes écrites.');
+      this.status(this._pause ? 'En pause' : 'Place-toi dans le champ de la caméra', 'warn');
       this.loop();
       return true;
     } catch (e) {
+      flux.then((x) => { if (this.stream !== x) x.getTracks().forEach((t) => t.stop()); }, () => {});
+      if (annule()) return false;
       console.error(e);
-      const msg = e?.name === 'NotAllowedError' ? 'Accès caméra refusé. Autorise la caméra pour ce site (icône à gauche de l’adresse) puis réessaie.'
-        : e?.name === 'NotFoundError' ? 'Aucune caméra trouvée.'
-        : 'Impossible de démarrer le coach caméra (connexion internet nécessaire la 1re fois pour charger le modèle).';
-      this.status(msg, 'bad');
-      this.overlay(msg);
+      const refus = e?.name === 'NotAllowedError', aucune = e?.name === 'NotFoundError';
+      if (refus || aucune) this.voulue = false; // inutile d'insister sans toi
+      this.status('Caméra arrêtée', 'bad');
+      this.overlay(refus ? 'Accès caméra refusé. Autorise la caméra pour ce site, puis touche ici pour réessayer.'
+        : aucune ? 'Aucune caméra trouvée. Touche ici pour réessayer.'
+        : 'La caméra n’a pas démarré. Touche ici pour réessayer (Internet est nécessaire la première fois).', true);
       return false;
     }
   }
 
-  stop() {
-    this.running = false;
+  /** Coupe le flux sans perdre le compte des répétitions. */
+  couper() {
+    this.gen++; this.running = false; this.demarrage = null;
     cancelAnimationFrame(this.raf);
+    if (this.rvfc) this.video.cancelVideoFrameCallback?.(this.rvfc); this.rvfc = 0;
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.video.srcObject = null;
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  stop() {
+    this.voulue = false; clearInterval(this.veille); this.veille = null; this.essais = 0;
+    this.couper(); this.overlay('');
+    this.finPlacement();
     this.status('Caméra éteinte');
+  }
+
+  /** Relance la caméra (à la main ou toute seule) en gardant l'exercice et les répétitions déjà comptées. */
+  relancer(main = false) {
+    if (main) { this.essais = 0; if (modelePerdu()) fermerModele(); }
+    this.couper();
+    if (this.st.phase === 'moving') { this.st.phase = 'idle'; this.st.rep = null; }
+    this.lastT = null; this.lastVT = null; this.smooth = {}; this.samples = {};
+    const r = this.start(); this.status('Je relance la caméra…', 'warn');
+    return r;
+  }
+
+  /** Surveillance : toutes les secondes, vérifie que des images arrivent et que l'analyse répond. */
+  veiller() {
+    if (this.veille) return;
+    this.essais = 0; this.veille = setInterval(() => this.controle(), 1000);
+  }
+  controle() {
+    if (!this.voulue || this._pause || document.hidden || this.demarrage) { this.controleA = 0; return; }
+    const now = performance.now();
+    if (now - (this.controleA || now) > 1900) this.vuA = now; // l'appareil était juste occupé (premier calcul long) : ce n'est pas une panne
+    this.controleA = now;
+    const sec = (now - this.vuA) / 1000;
+    if (this.running && sec < 1.5 && !modelePerdu() && this.echecs < 5) { if (this.essais && now - this.relanceA > 15000) this.essais = 0; return; }
+    const piste = this.stream?.getVideoTracks()[0];
+    const morte = !this.running || !piste || piste.readyState === 'ended';
+    if (this.running && !morte && (modelePerdu() || this.echecs >= 5)) { // l'analyse a planté, la caméra va bien
+      if (this.echecs >= 5 && this.rechargeA && now - this.rechargeA < 60000) surCPU = true;
+      this.rechargeA = now; this.echecs = 0; this.status('Je relance l’analyse…', 'warn'); fermerModele();
+      const gen = this.gen, d = delai(loadLandmarker(this.leger ? 'lite' : this.opts.quality), 30000, 'modele')
+        .then((lm) => { if (gen === this.gen) { this.lm = lm; this.vuA = performance.now(); } return true; }, (e) => { console.error(e); this.echecs = 5; return false; })
+        .finally(() => { if (this.demarrage === d) this.demarrage = null; });
+      this.demarrage = d; return;
+    }
+    if (!morte && sec < 5) { if (this.video.paused) this.video.play().catch(() => {}); return; }
+    // plus d'image : trois relances rapprochées, puis une toutes les 15 s, et toujours la possibilité de toucher l'écran
+    if (this.essais >= 3) this.overlay('La caméra ne répond plus. Touche ici pour la relancer : tes répétitions sont gardées.', true);
+    if (this.relanceA && now - this.relanceA < (this.essais < 3 ? 3000 : 15000)) return;
+    this.essais++; this.relanceA = now; this.relancer();
+  }
+
+  /** Attend la prochaine image de la caméra (sans réveiller l'appareil pour rien). */
+  suivante() {
+    if (!this.running) return;
+    if (this.video.requestVideoFrameCallback) this.rvfc = this.video.requestVideoFrameCallback(() => { this.rvfc = 0; this.loop(); });
+    else this.raf = requestAnimationFrame(() => this.loop());
   }
 
   loop() {
     if (!this.running) return;
-    this.raf = requestAnimationFrame(() => this.loop());
-    const v = this.video;
-    if (v.readyState < 2 || v.currentTime === this.lastVT) return;
-    this.lastVT = v.currentTime;
-    if (this.paused) {
-      if (this.$status.textContent !== 'En pause') { this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); this.status('En pause'); }
-      this.lastT = null;
-      return;
-    }
+    this.suivante();
+    const v = this.video, t0 = performance.now();
+    if (this._pause || v.readyState < 2 || v.currentTime === this.lastVT) return;
+    this.vuA = t0;
+    // Cadence : ~12 images/s en mouvement, 8 au repos, 4 quand il n'y a personne. Plus lent si l'appareil peine.
+    const gap = Math.max(this.perdu && t0 / 1000 - this.perdu > 3 ? 240 : this.st.phase === 'moving' || this.a?.kind === 'hold' ? 78 : 115, (this.duree || 0) * 1.6);
+    if (t0 - (this.calculA || 0) < gap - 12) return;
+    this.calculA = t0; this.lastVT = v.currentTime;
     if (this.canvas.width !== v.videoWidth) { this.canvas.width = v.videoWidth; this.canvas.height = v.videoHeight; }
+    if (modelePerdu()) return;
     let res;
-    const t0 = performance.now();
-    try { res = this.lm.detectForVideo(v, t0); } catch (e) { return; }
-    this.allure(performance.now() - t0);
+    try { res = this.lm.detectForVideo(v, t0); this.echecs = 0; } catch (e) { if (!this.echecs++) console.warn('analyse', e); return; }
+    this.vuA = performance.now();
+    this.allure(this.vuA - t0);
     this.process(res, t0 / 1000);
   }
 
-  /** Appareil trop lent pour le modèle précis (moins de ~9 images/s) : on passe au modèle léger, sans couper la caméra. */
+  /** Mesure la vitesse de l'analyse. Modèle précis trop lent : on passe au léger, sans couper la caméra. */
   allure(ms) {
     const m = (this.ms = this.ms || []); m.push(ms);
     if (m.length < 45) return;
-    const med = m.slice(15).sort((a, b) => a - b)[15]; this.ms = [];
-    if (med < 110 || this.leger || (this.opts.quality || 'full') === 'lite') return;
-    this.leger = true;
-    loadLandmarker('lite').then((lm) => { this.lm = lm; }).catch(() => {});
+    const med = m.slice(15).sort((a, b) => a - b)[15]; this.ms = []; this.duree = Math.min(med, 200);
+    if (med < 110 || this.leger || this.opts.quality !== 'full') return;
+    this.leger = true; const gen = this.gen;
+    loadLandmarker('lite').then((lm) => { if (gen === this.gen) this.lm = lm; }).catch(() => {});
   }
 
   /** Filtre : médiane sur ~0,15 s (élimine les sauts d'une image) puis lissage indépendant du nombre d'images/s. */

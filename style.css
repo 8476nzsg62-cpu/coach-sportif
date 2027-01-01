@@ -585,3 +585,12 @@ textarea { font: inherit; color: var(--text); background: rgba(255,255,255,.75);
   .plc-bas .row { gap: 8px; } .plc-bas .btn.primary { flex: 1 1 100%; } .plc-bas .btn:not(.primary) { flex: 1; }
 }
 .r3-pip.gauche span { right: auto; left: 0; }
+
+/* ───── Pendant la séance : pas de flou ni d'animation de fond, très gourmands au-dessus d'une vidéo ───── */
+body[data-route="seance"] .bg i, body[data-route="camera"] .bg i, body:has(.plc) .bg i { animation: none; filter: none; opacity: 0; }
+body[data-route="seance"] :is(.wk-step, .wk-top, .wk-actions, .card, .btn, .side, .cam-count, .cam-status, .cam-cue), body[data-route="camera"] :is(.card, .side, .cam-count, .cam-status, .cam-cue), .plc { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+body[data-route="seance"] .wk-step, body[data-route="camera"] .card { background: rgba(255,255,255,.92); }
+.plc { background: rgba(28,34,66,.72); }
+.cam-overlay[data-relance="1"] { cursor: pointer; font-size: 18px; font-weight: 750; color: var(--text); z-index: 4; }
+body[data-route="seance"] .wk-actions { background: #fff; }
+.modal-x + h3 { padding-right: 36px; }

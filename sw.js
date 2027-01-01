@@ -1,5 +1,5 @@
 // Garde l'appli sur le téléphone pour qu'elle marche sans Internet.
-const VERSION = 'coach-20261227130439';
+const VERSION = 'coach-20270101180754';
 const FILES = [
   './',
   'index.html',
@@ -37,7 +37,7 @@ self.addEventListener('install', (e) => {
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('coach-') && k !== VERSION).map((k) => caches.delete(k))))
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('coach-') && k !== VERSION && k !== 'coach-cdn').map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {

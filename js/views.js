@@ -997,7 +997,7 @@ export async function reglages(root, { editProfile }) {
         <h3>Coach</h3>
         <div class="grid3">
           ${NOSERVER ? '' : `<label class="field"><span>Ton</span><select name="tone">${[['bienveillant', '🤗 Bienveillant'], ['motivant', '🔥 Motivant'], ['cash', '🪖 Cash']].map(([v, l]) => `<option ${s.tone === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>`}
-          ${CAN_CAM ? `<label class="field"><span>Précision caméra</span><select name="camQuality"><option value="full" ${s.camQuality === 'full' ? 'selected' : ''}>Haute (recommandé)</option><option value="lite" ${s.camQuality === 'lite' ? 'selected' : ''}>Rapide (Mac ancien)</option></select></label>
+          ${CAN_CAM ? `<label class="field"><span>Précision caméra</span><select name="camQuality"><option value="lite" ${s.camQuality !== 'full' ? 'selected' : ''}>Économe (recommandé)</option><option value="full" ${s.camQuality === 'full' ? 'selected' : ''}>Maximale (use plus la batterie)</option></select></label>
           <label class="field"><span>Exigence caméra</span><select name="tolerance">${[['strict', 'Stricte'], ['normal', 'Normale'], ['tolerant', 'Tolérante']].map(([v, l]) => `<option ${s.tolerance === v ? 'selected' : ''} value="${v}">${l}</option>`).join('')}</select></label>` : ''}
         </div>
         <p class="hint">Pendant la séance, aucune voix : juste un signal à la fin de chaque exercice (deux notes) et un autre à la fin du repos (trois notes), et ta musique continue. Sur iPhone, enlève le mode silencieux pour l’entendre.</p>

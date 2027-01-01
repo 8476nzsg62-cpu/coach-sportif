@@ -56,7 +56,7 @@ export function placement(exId, { sans = true, bouton = 'C’est en place' } = {
       <div class="plc-top"><div><small>Où te placer</small><h2>${esc(ex.nom)}</h2></div><button class="btn ghost sm" data-r="" aria-label="Fermer">${icon('x', 18)}</button></div>
       <div class="plc-3d"><canvas></canvas><div class="r3-load">Je cherche la meilleure place…</div><div class="r3-pip" hidden><span>Ce que voit ${SUR_MAC ? 'le Mac' : 'le téléphone'}</span></div></div>
       <div class="plc-bas"><p class="plc-note" hidden></p><ol class="plc-et"></ol>
-      <div class="row"><button class="btn primary big" data-r="ok">${esc(bouton)}</button><button class="btn" data-a="re">${icon('refresh', 16)} Revoir</button>${sans ? '<button class="btn ghost" data-r="sans">Sans caméra</button>' : ''}</div></div></div>`;
+      <div class="row"><button class="btn primary big" data-r="ok">${esc(bouton)}</button><button class="btn" data-a="re">${icon('refresh', 16)} Revoir</button>${sans ? '<button class="btn ghost" data-r="sans">Sans caméra pour celui-ci</button>' : ''}</div></div></div>`;
     const $ = (s) => el.querySelector(s); let stop = null, fini = false; const focus = document.activeElement;
     el.fermer = (r) => { if (fini) return; fini = true; stop?.(); removeEventListener('hashchange', quitter); document.removeEventListener('keydown', touche, true); el.remove(); focus?.focus?.({ preventScroll: true }); res(r || null); };
     const quitter = () => el.fermer(null);
@@ -86,7 +86,7 @@ const OS = [['epaule', 'coude', .023], ['coude', 'main', .02], ['hanche', 'genou
 function jouer(T, el, ex, p, etape) {
   const box = el.querySelector('.plc-3d'), cv = box.querySelector('canvas'), pip = box.querySelector('.r3-pip'), { H, room, b, zs, dev } = p, D = APPAREILS[dev];
   const gl = new T.WebGLRenderer({ canvas: cv, antialias: true, alpha: true });
-  gl.setPixelRatio(Math.min(devicePixelRatio || 1, 2)); gl.shadowMap.enabled = true; gl.shadowMap.type = T.PCFSoftShadowMap; gl.toneMapping = T.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05; gl.autoClear = false;
+  gl.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75)); gl.shadowMap.enabled = true; gl.shadowMap.type = T.PCFSoftShadowMap; gl.toneMapping = T.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05; gl.autoClear = false;
   const sc = new T.Scene(), { V, caches, mobiles, arrondi, mat, tex } = batir(T, sc, room, null); mobiles.forEach((g) => { g.visible = false; });
 
   // bonhomme : les mêmes pièces sont déplacées à chaque image
@@ -135,7 +135,7 @@ function jouer(T, el, ex, p, etape) {
     }
   }
   const calme = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let W = 0, HH = 0, t0 = performance.now(), n = -1, raf = 0;
+  let W = 0, HH = 0, t0 = performance.now(), n = -1, raf = 0, dernier = 0;
   const ro = new ResizeObserver(() => { W = box.clientWidth; HH = box.clientHeight; if (!W || !HH) return; gl.setSize(W, HH, false); cam.aspect = W / HH; cam.updateProjectionMatrix(); ajuster(); }); ro.observe(box);
   const T1 = .5, T2 = 3.1, T3 = 5.4, dynamique = ex.type !== 'hold';
   el.querySelector('[data-a="re"]').onclick = () => { t0 = performance.now(); n = -1; };
@@ -143,6 +143,8 @@ function jouer(T, el, ex, p, etape) {
 
   function image() {
     raf = requestAnimationFrame(image); if (!cv.isConnected) return fin(); if (!W || document.hidden) return;
+    // 30 images/s suffisent, et l'image se fige après 35 s pour économiser la batterie (« Revoir » la relance)
+    const ici = performance.now(); if (ici - dernier < 30 || (ici - t0 > 35000 && dernier)) return; dernier = ici;
     const t = calme ? T3 + 2 : (performance.now() - t0) / 1000, e = t < T2 ? 0 : t < T3 ? 1 : 2; if (e !== n) etape(n = e);
     const a = doux((t - T1) / 1.3), c = doux((t - T2) / 1.4), v = (i) => vues[0][i] + (vues[1][i] - vues[0][i]) * a, r = v('r') + (vues[2].r - v('r')) * c;
     const but = vues[0].t.clone().lerp(vues[1].t, a).lerp(vues[2].t, c), tour = calme ? 0 : Math.sin(Math.max(0, t - T3) * .35) * .3;
@@ -164,6 +166,6 @@ function jouer(T, el, ex, p, etape) {
     gl.setScissorTest(true); gl.setScissor(x, HH - y - h, w, h); gl.setViewport(x, HH - y - h, w, h); gl.setClearColor('#dfe6f5', 1); gl.clear(); gl.render(sc, oc); gl.setClearColor('#000', 0); halo.visible = true;
   }
   image();
-  function fin() { cancelAnimationFrame(raf); ro.disconnect(); sc.traverse((o) => o.geometry?.dispose()); tex.dispose(); gl.dispose(); gl.forceContextLoss(); }
+  function fin() { cancelAnimationFrame(raf); ro.disconnect(); sc.traverse((o) => { o.geometry?.dispose(); for (const m of [].concat(o.material || [])) m.dispose(); o.shadow?.map?.dispose(); }); tex.dispose(); gl.dispose(); gl.forceContextLoss(); }
   return fin;
 }

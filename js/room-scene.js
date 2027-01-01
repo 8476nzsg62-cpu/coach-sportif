@@ -4,7 +4,7 @@ export function batir(T, sc, room, lab) {
   const [x0, y0, x1, y1] = room.sol.r;
   sc.add(new T.HemisphereLight('#ffffff', '#ece4da', 2.9));
   const sun = new T.DirectionalLight('#fff3dd', 2.4); sun.position.copy(V(room.vue.c[0] + .6, y1 + 1.2, 4.6)); sun.target.position.copy(V(...room.vue.c));
-  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -2.6, right: 2.6, top: 2.6, bottom: -2.6, near: .5, far: 9 }); sun.shadow.bias = -.0006; sun.shadow.normalBias = .02;
+  sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -2.6, right: 2.6, top: 2.6, bottom: -2.6, near: .5, far: 9 }); sun.shadow.bias = -.0006; sun.shadow.normalBias = .02;
   sc.add(sun, sun.target);
 
   // sol : lames de parquet dessinées
